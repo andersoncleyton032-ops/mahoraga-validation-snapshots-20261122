@@ -21,9 +21,21 @@ def _clean_git_value(*args):
     if args in {
         ("status", "--short"),
         ("status", "--short", "--untracked-files=all"),
+        ("status", "--porcelain=v1", "--untracked-files=all"),
     }:
         return ""
     return None
+
+
+def _clean_source_snapshot():
+    return {
+        "git_root": str(validate_project.ROOT.resolve()),
+        "git_commit": "a" * 40,
+        "git_branch": "validation-test",
+        "working_tree": "",
+        "integrity_status": "verified_clean",
+        "integrity_reason": None,
+    }
 
 
 def test_build_plan_is_fixed_sequential_and_contains_all_quality_gates(tmp_path):
@@ -435,7 +447,10 @@ def test_visual_profile_rejects_dirty_checkout_before_running_stages(monkeypatch
             return "b" * 40
         if args == ("branch", "--show-current"):
             return "validation-test"
-        if args == ("status", "--short", "--untracked-files=all"):
+        if args in {
+            ("status", "--short", "--untracked-files=all"),
+            ("status", "--porcelain=v1", "--untracked-files=all"),
+        }:
             return "?? untracked.py"
         return None
 
@@ -498,6 +513,8 @@ def test_visual_profile_detects_post_run_checkout_mutation(monkeypatch, tmp_path
             return "d" * 40
         if args == ("branch", "--show-current"):
             return "validation-test"
+        if args == ("status", "--porcelain=v1", "--untracked-files=all"):
+            return ""
         if args == ("status", "--short", "--untracked-files=all"):
             status_calls += 1
             return "" if status_calls == 1 else " M agent/visual_document_store.py"
@@ -544,11 +561,17 @@ def test_source_integrity_rejects_dirty_or_unverifiable_checkout(monkeypatch):
 
 def test_run_validation_blocks_success_when_source_tree_is_not_clean(monkeypatch, tmp_path):
     def fake_stage(command, timeout):
+        if "--collect-only" in command:
+            output = "7 tests collected in 0.01s"
+        elif len(command) > 2 and command[1:3] == ["-m", "pytest"]:
+            output = "7 passed in 0.01s"
+        else:
+            output = ""
         return {
             "status": "passed",
             "returncode": 0,
             "duration_seconds": 0.001,
-            "stdout_tail": "7 tests collected in 0.01s" if "--collect-only" in command else "",
+            "stdout_tail": output,
             "stderr_tail": "",
             "timed_out": False,
         }
@@ -559,7 +582,7 @@ def test_run_validation_blocks_success_when_source_tree_is_not_clean(monkeypatch
         "_source_integrity_snapshot",
         lambda: {
             "git_commit": "a" * 40,
-            "git_root": str(validate_project.ROOT),
+            "git_root": str(validate_project.ROOT.resolve()),
             "git_branch": "feature/test",
             "working_tree": " M agent/example.py",
             "integrity_status": "dirty",
@@ -569,9 +592,10 @@ def test_run_validation_blocks_success_when_source_tree_is_not_clean(monkeypatch
     monkeypatch.setattr(validate_project, "_fixture_fingerprints", lambda: {})
     monkeypatch.setattr(validate_project, "_resource_snapshot", lambda: {})
 
-    report = validate_project.run_validation("visual", tmp_path / "dirty.json")
+    report = validate_project.run_validation("ci", tmp_path / "dirty.json")
     assert all(stage["status"] == "passed" for stage in report["stages"])
     assert report["summary"]["overall"] == "blocked"
+    assert report["summary"]["source_integrity_status"] == "dirty"
 
 
 def test_visual_collection_without_count_summary_cannot_pass(monkeypatch, tmp_path):
@@ -586,18 +610,8 @@ def test_visual_collection_without_count_summary_cannot_pass(monkeypatch, tmp_pa
         }
 
     monkeypatch.setattr(validate_project, "_run_stage", fake_stage)
-    monkeypatch.setattr(
-        validate_project,
-        "_source_integrity_snapshot",
-        lambda: {
-            "git_commit": "a" * 40,
-            "git_root": str(validate_project.ROOT),
-            "git_branch": "feature/test",
-            "working_tree": "",
-            "integrity_status": "verified_clean",
-            "integrity_reason": None,
-        },
-    )
+    monkeypatch.setattr(validate_project, "_source_integrity_snapshot", _clean_source_snapshot)
+    monkeypatch.setattr(validate_project, "_git_value", _clean_git_value)
     monkeypatch.setattr(validate_project, "_fixture_fingerprints", lambda: {})
     monkeypatch.setattr(validate_project, "_resource_snapshot", lambda: {})
 
@@ -635,14 +649,14 @@ def test_validation_skips_pytest_execution_when_collection_fails(
         }
 
     monkeypatch.setattr(validate_project, "_run_stage", fake_stage)
-    monkeypatch.setattr(
-        validate_project, "_source_integrity_snapshot",
-        lambda: {"integrity_status": "verified_clean"},
-    )
+    monkeypatch.setattr(validate_project, "_source_integrity_snapshot", _clean_source_snapshot)
+    monkeypatch.setattr(validate_project, "_git_value", _clean_git_value)
     monkeypatch.setattr(validate_project, "_fixture_fingerprints", lambda: {})
     monkeypatch.setattr(validate_project, "_resource_snapshot", lambda: {})
 
     report = validate_project.run_validation(profile, tmp_path / "report.json")
+    pytest_id = "pytest_visual" if profile == "visual" else "pytest"
+    pytest_stage = next(stage for stage in report["stages"] if stage["id"] == pytest_id)
 
     assert any("--collect-only" in command for command in calls)
     assert not any(
@@ -652,12 +666,10 @@ def test_validation_skips_pytest_execution_when_collection_fails(
     )
     assert report["summary"]["overall"] == "failed"
     assert report["summary"]["failed_stage_ids"] == ["pytest_collect_only"]
-    assert report["summary"]["skipped_stage_ids"] == (
-        ["pytest_visual"] if profile == "visual" else ["pytest"]
-    )
+    assert report["summary"]["skipped_stage_ids"] == [pytest_id]
     assert report["summary"]["skipped"] == 1
-    assert report["stages"][-1]["status"] == "skipped"
-    assert report["stages"][-1]["blocked_by"] == ["pytest_collect_only"]
+    assert pytest_stage["status"] == "skipped"
+    assert pytest_stage["blocked_by"] == ["pytest_collect_only"]
 
 
 @pytest.mark.parametrize("profile", ["visual", "ci", "device"])
@@ -678,25 +690,48 @@ def test_validation_skips_collection_and_pytest_when_compile_fails(
         }
 
     monkeypatch.setattr(validate_project, "_run_stage", fake_stage)
-    monkeypatch.setattr(
-        validate_project, "_source_integrity_snapshot",
-        lambda: {"integrity_status": "verified_clean"},
-    )
+    monkeypatch.setattr(validate_project, "_source_integrity_snapshot", _clean_source_snapshot)
+    monkeypatch.setattr(validate_project, "_git_value", _clean_git_value)
     monkeypatch.setattr(validate_project, "_fixture_fingerprints", lambda: {})
     monkeypatch.setattr(validate_project, "_resource_snapshot", lambda: {})
 
     report = validate_project.run_validation(profile, tmp_path / "report.json")
+    expected_skipped = [
+        stage["id"] for stage in validate_project.build_plan(
+            profile, tmp_path / "report.junit.xml"
+        )[1:]
+    ]
 
     assert len(calls) == 1
     assert "compileall" in calls[0]
     assert not any("--collect-only" in command for command in calls)
+    assert not any(
+        len(command) > 2 and command[1:3] == ["-m", "pytest"]
+        for command in calls
+    )
     assert report["summary"]["overall"] == "failed"
     assert report["summary"]["failed_stage_ids"] == ["compile"]
-    assert report["summary"]["skipped_stage_ids"] == [
-        "pytest_collect_only",
-        "pytest_visual" if profile == "visual" else "pytest",
-    ]
-    assert report["summary"]["skipped"] == 2
+    assert report["summary"]["skipped_stage_ids"] == expected_skipped
+    assert report["summary"]["skipped"] == len(expected_skipped)
+
+
+@pytest.mark.parametrize("hardlink_is_junit", [False, True])
+def test_ci_profile_rejects_hardlinked_report_destinations(tmp_path, hardlink_is_junit):
+    protected = tmp_path / "protected-data.txt"
+    protected.write_text("must remain unchanged", encoding="utf-8")
+    linked_report = tmp_path / "linked-report.xml"
+    os.link(protected, linked_report)
+
+    output = tmp_path / "report.json"
+    junit_path = output.with_suffix(".junit.xml")
+    if hardlink_is_junit:
+        junit_path = linked_report
+    else:
+        output = linked_report
+
+    with pytest.raises(ValueError, match="hard links"):
+        validate_project.run_validation("ci", output)
+    assert protected.read_text(encoding="utf-8") == "must remain unchanged"
 
 
 def test_default_validation_artifacts_are_gitignored():
