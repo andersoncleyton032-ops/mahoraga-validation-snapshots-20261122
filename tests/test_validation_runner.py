@@ -162,7 +162,7 @@ def test_report_write_rejects_symlink_destination(tmp_path):
     link = tmp_path / "link.json"
     link.symlink_to(target)
 
-    with pytest.raises(ValueError, match="link simbólico"):
+    with pytest.raises(ValueError, match="links simbólicos"):
         validate_project.write_report(link, {"safe": True})
 
 
@@ -364,7 +364,9 @@ def test_run_validation_blocks_visual_execution_when_collection_fails(monkeypatc
     assert report["summary"]["pytest_collection_status"] == "failed"
     assert report["summary"]["overall"] == "failed"
     visual_stage = next(stage for stage in report["stages"] if stage["id"] == "pytest_visual")
-    assert visual_stage["status"] == "blocked"
+    assert visual_stage["status"] == "skipped"
+    assert visual_stage["blocked_by"] == ["pytest_collect_only"]
+    assert report["summary"]["skipped_stage_ids"] == ["pytest_visual"]
     assert report["stages"][-1]["id"] == "checkout_integrity"
 
 
@@ -388,10 +390,13 @@ def test_run_validation_blocks_visual_execution_when_collection_count_is_unknown
     report = validate_project.run_validation("visual", tmp_path / "unknown.json")
 
     assert len(calls) == 2
-    assert report["summary"]["pytest_collection_status"] == "inconclusive"
-    assert report["summary"]["overall"] == "inconclusive"
+    assert report["summary"]["pytest_collection_status"] == "execution_error"
+    assert report["summary"]["overall"] == "failed"
     visual_stage = next(stage for stage in report["stages"] if stage["id"] == "pytest_visual")
-    assert visual_stage["status"] == "blocked"
+    assert visual_stage["status"] == "skipped"
+    assert visual_stage["blocked_by"] == ["pytest_collect_only"]
+    assert report["summary"]["failed_stage_ids"] == ["pytest_collect_only"]
+    assert report["summary"]["skipped_stage_ids"] == ["pytest_visual"]
 
 
 def test_run_validation_marks_all_skipped_visual_suite_inconclusive(monkeypatch, tmp_path):
@@ -737,15 +742,9 @@ def test_validation_skips_collection_and_pytest_when_compile_fails(
 def test_ci_profile_rejects_hardlinked_report_destinations(tmp_path, hardlink_is_junit):
     protected = tmp_path / "protected-data.txt"
     protected.write_text("must remain unchanged", encoding="utf-8")
-    linked_report = tmp_path / "linked-report.xml"
-    os.link(protected, linked_report)
-
     output = tmp_path / "report.json"
     junit_path = output.with_suffix(".junit.xml")
-    if hardlink_is_junit:
-        junit_path = linked_report
-    else:
-        output = linked_report
+    os.link(protected, junit_path if hardlink_is_junit else output)
 
     with pytest.raises(ValueError, match="hard links"):
         validate_project.run_validation("ci", output)
