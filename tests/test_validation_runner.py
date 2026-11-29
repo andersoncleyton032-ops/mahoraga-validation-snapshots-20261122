@@ -69,6 +69,24 @@ def test_build_plan_is_fixed_sequential_and_contains_all_quality_gates(tmp_path)
     assert plan[-1]["command"][-1] == f"--junitxml={tmp_path / 'tests.xml'}"
 
 
+def test_visual_profile_includes_all_governed_image_pipeline_contract_suites():
+    required = {
+        "tests/test_bonsai_image_contract.py",
+        "tests/test_image_asset.py",
+        "tests/test_image_asset_verifier.py",
+        "tests/test_image_task.py",
+        "tests/test_visual_backend_selector.py",
+        "tests/test_visual_creation.py",
+        "tests/test_visual_document_store.py",
+        "tests/test_visual_scene_compiler.py",
+        "tests/test_visual_document_lab.py",
+        "tests/test_visual_document_lab_integration.py",
+        "tests/test_image_task_executor.py",
+        "tests/test_image_generation.py",
+    }
+    assert required.issubset(set(validate_project.VISUAL_TEST_FILES))
+
+
 def test_build_plan_visual_profile_collects_and_executes_only_governed_visual_suite(tmp_path):
     plan = validate_project.build_plan("visual", tmp_path / "visual.junit.xml")
     assert [item["id"] for item in plan] == [
