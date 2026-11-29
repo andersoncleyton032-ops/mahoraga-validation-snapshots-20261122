@@ -20,31 +20,20 @@ class BlenderTaskQueue:
         self._initialize()
 
     def _authorize(self, task_type=None, payload=None):
-        if task_type == "python.execute":
-            payload = payload if isinstance(payload, dict) else {}
-            approval_payload = {
-                key: value for key, value in payload.items()
-                if key not in {"approval_attestation", "human_approved"}
-            }
-            decision = self.dharma.evaluate(
-                "blender_python_execute",
-                context={
-                    "approval_attestation": payload.get("approval_attestation"),
-                    "approval_payload": approval_payload,
-                    "scope": payload.get("approval_scope"),
-                },
+        if task_type != "scene.inspect":
+            raise PermissionError(
+                "A política atual permite somente inspeção read-only da cena."
             )
-        else:
-            decision = self.dharma.evaluate(
-                "blender_local_task",
-                context={
-                    "external_side_effect": False,
-                    "writes_project": False,
-                    "deletes_data": False,
-                    "sensitive_data": False,
-                    "irreversible": False,
-                },
-            )
+        decision = self.dharma.evaluate(
+            "blender_scene_inspect",
+            context={
+                "external_side_effect": False,
+                "writes_project": False,
+                "deletes_data": False,
+                "sensitive_data": False,
+                "irreversible": False,
+            },
+        )
         if not decision.allowed:
             raise PermissionError(decision.reason)
 
@@ -276,7 +265,7 @@ class BlenderTaskQueue:
         return claimed_task
 
     def complete(self, task_id: int, result: dict):
-        self._authorize()
+        self._authorize("scene.inspect", {})
 
         if not isinstance(result, dict):
             raise TypeError("O resultado deve ser um objeto.")
@@ -310,7 +299,7 @@ class BlenderTaskQueue:
         )
 
     def fail(self, task_id: int, error: str):
-        self._authorize()
+        self._authorize("scene.inspect", {})
 
         error = str(error).strip()
         if not error:
