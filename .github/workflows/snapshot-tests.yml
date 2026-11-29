@@ -52,16 +52,25 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install test runner
         run: python -m pip install --disable-pip-version-check pytest
-      - name: Run all included focused tests
-        run: python -m pytest -q tests/
+      - name: Run ValidationRunner unit contracts
+        run: python -m pytest -vv -q tests/test_validation_runner.py
 
-      - name: Run VisualDocumentLab focused suite
+      - name: Run all other included focused tests
+        run: python -m pytest -q tests/ --ignore=tests/test_validation_runner.py
+
+      - name: Run VisualDocumentLab component slice
         run: >-
           python -m pytest -q
+          tests/test_bonsai_image_contract.py
+          tests/test_image_asset.py
+          tests/test_image_asset_verifier.py
+          tests/test_image_task.py
+          tests/test_visual_backend_selector.py
           tests/test_visual_creation.py
           tests/test_visual_document_store.py
           tests/test_visual_scene_compiler.py
           tests/test_visual_document_lab.py
+          tests/test_image_task_executor.py
 
   android-capability-lab:
     runs-on: ubuntu-latest
