@@ -51,10 +51,6 @@ class VisualBackendSelector:
             if spec.backend_preference in {"auto", "cpu.pathtracer"}:
                 return "image.cpu_path_trace", "cpu.pathtracer"
             return None, None
-        if spec.operation == "procedural_render":
-            if spec.backend_preference in {"auto", "procedural"}:
-                return "image.procedural_generate", "procedural.plasma"
-            return None, None
         return None, None
 
     def select(
