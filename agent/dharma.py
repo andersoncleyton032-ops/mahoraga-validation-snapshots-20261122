@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import hashlib
 import json
+import stat
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class Dharma:
     SAFE_ACTIONS = {
         "read_project", "inspect_hardware", "inspect_tools",
         "introspect", "analyze_perfetto", "list_memory", "list_events",
-        "research_public_information", "blender_local_task",
+        "research_public_information", "blender_scene_inspect",
     }
     INTERNAL_PERSISTENCE_ACTIONS = {
         "record_learning", "record_observation", "record_experiment",
@@ -66,9 +67,15 @@ class Dharma:
             if current.is_symlink():
                 return False
         try:
-            return current.resolve(strict=False).is_relative_to(self.sandbox_root.resolve())
+            resolved = current.resolve(strict=False)
+            if not resolved.is_relative_to(self.sandbox_root.resolve()):
+                return False
+            metadata = current.lstat()
+        except FileNotFoundError:
+            return True
         except (OSError, RuntimeError):
             return False
+        return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 
     def evaluate(self, action, target="", context: dict | None = None) -> Decision:
         context = context if isinstance(context, dict) else {}
