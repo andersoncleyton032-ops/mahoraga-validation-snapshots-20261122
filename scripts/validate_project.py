@@ -35,6 +35,11 @@ MAX_LOG_CHARS = 16_000
 PIPE_DRAIN_GRACE_SECONDS = 2.0
 PIPE_CLEANUP_GRACE_SECONDS = 1.0
 VISUAL_TEST_FILES = (
+    "tests/test_bonsai_image_contract.py",
+    "tests/test_image_asset.py",
+    "tests/test_image_asset_verifier.py",
+    "tests/test_image_task.py",
+    "tests/test_visual_backend_selector.py",
     "tests/test_visual_creation.py",
     "tests/test_visual_document_store.py",
     "tests/test_visual_scene_compiler.py",
