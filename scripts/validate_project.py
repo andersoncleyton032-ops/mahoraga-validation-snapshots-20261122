@@ -255,6 +255,55 @@ def _git_value(*args: str) -> str | None:
         return None
 
 
+def _source_integrity_snapshot() -> dict[str, Any]:
+    """Capture verifiable source identity and tracked/untracked checkout state."""
+    git_root = _git_value("rev-parse", "--show-toplevel")
+    git_commit = _git_value("rev-parse", "HEAD")
+    git_branch = _git_value("branch", "--show-current")
+    working_tree = _git_value(
+        "status", "--porcelain=v1", "--untracked-files=all"
+    )
+    commit_valid = isinstance(git_commit, str) and bool(
+        re.fullmatch(r"[0-9a-f]{40}", git_commit)
+    )
+    root_valid = git_root == str(ROOT.resolve())
+    status_available = isinstance(working_tree, str)
+    if not commit_valid or not root_valid or not status_available:
+        integrity_status = "unverifiable"
+        integrity_reason = "git_metadata_unavailable"
+    elif working_tree:
+        integrity_status = "dirty"
+        integrity_reason = "tracked_or_untracked_changes_present"
+    else:
+        integrity_status = "verified_clean"
+        integrity_reason = None
+    return {
+        "git_root": git_root,
+        "git_commit": git_commit,
+        "git_branch": git_branch,
+        "working_tree": working_tree,
+        "integrity_status": integrity_status,
+        "integrity_reason": integrity_reason,
+    }
+
+
+def _validate_report_destination(path: Path) -> None:
+    """Reject unsafe existing report targets before JSON/JUnit writers open them."""
+    path = Path(path)
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise ValueError(f"Não foi possível validar destino de relatório: {exc}") from exc
+    if stat.S_ISLNK(metadata.st_mode):
+        raise ValueError("Relatórios de validação não podem ser links simbólicos.")
+    if not stat.S_ISREG(metadata.st_mode):
+        raise ValueError("Relatórios de validação devem ser arquivos regulares.")
+    if metadata.st_nlink > 1:
+        raise ValueError("Relatórios de validação não podem ser hard links.")
+
+
 def _validate_validation_checkout(
     output: Path, junit_path: Path, source_snapshot: dict[str, Any],
 ) -> None:
@@ -269,17 +318,7 @@ def _validate_validation_checkout(
         raise ValueError("Visual/full-core exige working tree limpa.")
     repository_root = ROOT.resolve()
     for path in (output, junit_path):
-        try:
-            metadata = path.lstat()
-        except FileNotFoundError:
-            metadata = None
-        if metadata is not None:
-            if stat.S_ISLNK(metadata.st_mode):
-                raise ValueError("Relatórios de validação não podem ser links simbólicos.")
-            if not stat.S_ISREG(metadata.st_mode):
-                raise ValueError("Relatórios de validação devem ser arquivos regulares.")
-            if metadata.st_nlink > 1:
-                raise ValueError("Relatórios de validação não podem ser hard links.")
+        _validate_report_destination(path)
         resolved = path.parent.resolve() / path.name
         if resolved.is_relative_to(repository_root):
             raise ValueError("Relatórios visual/full-core devem ficar fora do checkout.")
@@ -525,9 +564,8 @@ def _run_stage(
 def write_report(path: Path, report: dict[str, Any]) -> None:
     """Write a report atomically without following a final-component symlink."""
     path = Path(path)
+    _validate_report_destination(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
-        raise ValueError("Destino do relatório não pode ser link simbólico.")
     payload = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     temporary: Path | None = None
     try:
@@ -557,30 +595,45 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
     stages: list[dict[str, Any]] = []
     current_stage: str | None = None
     current_stage_started_at: str | None = None
-    source_snapshot = {
-        "git_root": _git_value("rev-parse", "--show-toplevel"),
-        "git_commit": _git_value("rev-parse", "HEAD"),
-        "git_branch": _git_value("branch", "--show-current"),
-        "working_tree": _git_value("status", "--short", "--untracked-files=all"),
-        "fixture_sha256": _fixture_fingerprints(),
-    }
+    source_snapshot = _source_integrity_snapshot()
+    source_snapshot["working_tree_before"] = _git_value(
+        "status", "--short", "--untracked-files=all"
+    )
+    source_snapshot["fixture_sha256"] = _fixture_fingerprints()
+    _validate_report_destination(output)
+    _validate_report_destination(junit_path)
     if profile in {"visual", "full-core"}:
         _validate_validation_checkout(output, junit_path, source_snapshot)
     output.parent.mkdir(parents=True, exist_ok=True)
     environment_snapshot = _resource_snapshot()
 
     def snapshot(final: bool) -> dict[str, Any]:
-        non_passed = [item["id"] for item in stages if item["status"] != "passed"]
-        hard_failed = any(
-            item["status"] in {"failed", "timeout", "execution_error"}
-            for item in stages
+        failed_ids = [
+            item["id"] for item in stages
+            if item["status"] in {"failed", "timeout", "execution_error"}
+        ]
+        skipped_ids = [
+            item["id"] for item in stages if item["status"] == "skipped"
+        ]
+        blocked_ids = [
+            item["id"] for item in stages if item["status"] == "blocked"
+        ]
+        inconclusive_ids = [
+            item["id"] for item in stages if item["status"] == "inconclusive"
+        ]
+        source_integrity = source_snapshot.get(
+            "integrity_status", "unverifiable"
         )
-        overall = (
-            "passed" if final and not non_passed
-            else "failed" if final and hard_failed
-            else "inconclusive" if final
-            else "running"
-        )
+        if not final:
+            overall = "running"
+        elif failed_ids:
+            overall = "failed"
+        elif source_integrity != "verified_clean" or blocked_ids:
+            overall = "blocked"
+        elif inconclusive_ids or skipped_ids:
+            overall = "inconclusive"
+        else:
+            overall = "passed"
         collection_stage = next(
             (item for item in stages if item["id"] == "pytest_collect_only"),
             None,
@@ -614,10 +667,15 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
                 "timed_out": sum(item["status"] == "timeout" for item in stages),
                 "execution_errors": sum(item["status"] == "execution_error" for item in stages),
                 "inconclusive": sum(item["status"] == "inconclusive" for item in stages),
-                "blocked": sum(item["status"] == "blocked" for item in stages),
+                "blocked": len(blocked_ids),
+                "skipped": len(skipped_ids),
                 "pytest_collection_status": collection_status,
+                "source_integrity_status": source_integrity,
                 "pytest_collected_cases": collected_cases,
-                "failed_stage_ids": non_passed,
+                "failed_stage_ids": failed_ids,
+                "skipped_stage_ids": skipped_ids,
+                "blocked_stage_ids": blocked_ids,
+                "inconclusive_stage_ids": inconclusive_ids,
                 "overall": overall,
             },
             "stages": list(stages),
@@ -637,6 +695,7 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
     # Android kills the process or power is lost, the last completed evidence
     # remains available and is explicitly marked as an incomplete run.
     write_report(output, snapshot(final=False))
+    compile_gate_passed = True
     collection_gate_passed = False
     collection_gate_reason = "pytest collection has not completed"
     for item in plan:
@@ -645,19 +704,33 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
         write_report(output, snapshot(final=False))
 
         is_pytest_execution = item["id"] in {"pytest", "pytest_visual"}
-        if is_pytest_execution and not collection_gate_passed:
+        if item["id"] != "compile" and not compile_gate_passed:
             result = {
-                "status": "blocked",
+                "status": "skipped",
                 "returncode": None,
                 "duration_seconds": 0.0,
                 "stdout_tail": "",
                 "stderr_tail": "",
                 "timed_out": False,
-                "blocked_by": "pytest_collect_only",
+                "blocked_by": ["compile"],
+                "reason": "Compilação falhou; etapas dependentes não serão executadas.",
+            }
+        elif is_pytest_execution and not collection_gate_passed:
+            result = {
+                "status": "skipped",
+                "returncode": None,
+                "duration_seconds": 0.0,
+                "stdout_tail": "",
+                "stderr_tail": "",
+                "timed_out": False,
+                "blocked_by": ["pytest_collect_only"],
                 "reason": collection_gate_reason,
             }
         else:
             result = _run_stage(item["command"], item["timeout_seconds"])
+
+        if item["id"] == "compile":
+            compile_gate_passed = result.get("status") == "passed"
 
         if item["id"] == "pytest_collect_only":
             count = _pytest_collected_count(
@@ -671,7 +744,7 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
                 result["collection_gate"] = "open"
             else:
                 if result.get("status") == "passed":
-                    result["status"] = "inconclusive"
+                    result["status"] = "execution_error"
                     result["error"] = "pytest did not report a positive collected-case count"
                 collection_gate_reason = (
                     "pytest collection failed or did not produce a positive, parseable count"
@@ -702,8 +775,10 @@ def run_validation(profile: str, output: Path) -> dict[str, Any]:
             )
             source_snapshot["git_commit_after"] = commit_after
             source_snapshot["working_tree_after"] = working_tree_after
+            working_tree_before = source_snapshot.get("working_tree_before")
             integrity_ok = (
-                commit_after == source_snapshot["git_commit"]
+                commit_after == source_snapshot.get("git_commit")
+                and working_tree_before == ""
                 and working_tree_after == ""
             )
             stages.append({
