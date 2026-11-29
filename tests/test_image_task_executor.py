@@ -264,6 +264,24 @@ def test_neural_operation_is_not_misrouted_to_procedural_backend(tmp_path):
     assert admission.requests == []
 
 
+def test_procedural_render_is_rejected_before_resource_admission(tmp_path):
+    scene = SceneSpec.default()
+    executor, admission = build_executor(tmp_path)
+    spec = make_task(
+        scene,
+        operation="procedural_render",
+        backend_preference="procedural",
+    )
+    result = executor.execute(
+        spec, scene, estimated_ram_mb=64, estimated_seconds=5
+    )
+    assert result["status"] == "unsupported_operation"
+    assert result["execution_performed"] is False
+    assert admission.requests == []
+    assert admission.releases == []
+    assert not (tmp_path / "images").exists()
+
+
 def test_unsupported_backend_preference_is_not_silently_overridden(tmp_path):
     scene = SceneSpec.default()
     executor, admission = build_executor(tmp_path)
