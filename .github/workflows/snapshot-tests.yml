@@ -37,6 +37,7 @@ jobs:
   focused-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -52,8 +53,53 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install test runner
         run: python -m pip install --disable-pip-version-check pytest
-      - name: Run ValidationRunner unit contracts
-        run: python -m pytest -vv -q tests/test_validation_runner.py
+      - name: Runner contracts — planning and source integrity
+        id: runner_plan
+        continue-on-error: true
+        run: >-
+          timeout 120s python -m pytest -vv -s
+          tests/test_validation_runner.py
+          -k "build_plan or pytest_collection_count or pytest_terminal_counts or
+          pytest_execution or full_core_profile or cli_accepts or
+          source_integrity or default_validation_artifacts or
+          ci_workflow or ci_job_timeout or visual_profile_includes or
+          fixture_fingerprints"
+
+      - name: Runner contracts — subprocess lifecycle
+        id: runner_process
+        continue-on-error: true
+        run: >-
+          timeout 120s python -m pytest -vv -s
+          tests/test_validation_runner.py
+          -k "run_stage or bounded_byte_tail"
+
+      - name: Runner contracts — orchestration and fail-closed gates
+        id: runner_orchestration
+        continue-on-error: true
+        run: >-
+          timeout 120s python -m pytest -vv -s
+          tests/test_validation_runner.py
+          -k "run_validation or visual_profile or validation_skips or
+          ci_profile or visual_collection"
+
+      - name: Runner contracts — atomic report writes
+        id: runner_reports
+        continue-on-error: true
+        run: >-
+          timeout 120s python -m pytest -vv -s
+          tests/test_validation_runner.py
+          -k "report_write"
+
+      - name: Enforce all ValidationRunner contract groups
+        if: always()
+        run: |
+          if [ "${{ steps.runner_plan.outcome }}" != "success" ] || \
+             [ "${{ steps.runner_process.outcome }}" != "success" ] || \
+             [ "${{ steps.runner_orchestration.outcome }}" != "success" ] || \
+             [ "${{ steps.runner_reports.outcome }}" != "success" ]; then
+            echo "One or more ValidationRunner contract groups failed."
+            exit 1
+          fi
 
       - name: Run all other included focused tests
         run: python -m pytest -q tests/ --ignore=tests/test_validation_runner.py
