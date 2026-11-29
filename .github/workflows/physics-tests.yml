@@ -1,0 +1,19 @@
+name: Validation contract fixture — not an execution workflow
+
+on:
+  pull_request:
+    branches: ["feat/**", "fix/**", "work/**", "research/**", main]
+    # Deliberately excludes this validation PR so the full private CI pipeline
+    # is not invoked in the curated public snapshot environment.
+    paths:
+      - 'docs/**'
+  push:
+    branches: ["release/**"]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Contract fixture only
+        run: echo "Workflow contract is asserted by tests; this fixture is not run."
