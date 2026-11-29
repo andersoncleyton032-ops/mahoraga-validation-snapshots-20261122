@@ -135,6 +135,7 @@ class KnowledgeStore:
                     updated_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_type_time ON events(event_type, created_at);
+                CREATE INDEX IF NOT EXISTS idx_events_type_goal_id ON events(event_type, json_extract(payload_json, '$.goal.goal_id'), id DESC);
                 CREATE TABLE IF NOT EXISTS observations (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     category TEXT NOT NULL,
@@ -1071,6 +1072,197 @@ class KnowledgeStore:
         return [{"id": r["id"], "event_type": r["event_type"], "severity": r["severity"],
                  "payload": json.loads(r["payload_json"]), "created_at": r["created_at"]} for r in rows]
 
+    def record_goal_snapshot_if_capacity(
+        self,
+        event_type: str,
+        payload: dict,
+        *,
+        max_goals: int,
+        severity: str = "info",
+    ) -> int:
+        """Atomically enforce the global goal-identity cap and append a snapshot.
+
+        The count and insert share one BEGIN IMMEDIATE transaction, so separate
+        ExecutiveEngine/KnowledgeStore instances cannot both consume the last
+        goal slot after observing the same previous count.
+        """
+        if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 120:
+            raise ValueError("Tipo de evento inválido.")
+        if not isinstance(severity, str) or not severity.strip() or len(severity) > 20:
+            raise ValueError("severity inválida.")
+        if not isinstance(payload, dict):
+            raise ValueError("payload deve ser um dicionário.")
+        if (
+            isinstance(max_goals, bool)
+            or not isinstance(max_goals, int)
+            or not 1 <= max_goals <= 1000
+        ):
+            raise ValueError("max_goals deve ser um inteiro entre 1 e 1000.")
+        goal = payload.get("goal")
+        goal_id = goal.get("goal_id") if isinstance(goal, dict) else None
+        if not isinstance(goal_id, str) or not goal_id.strip() or len(goal_id) > 128:
+            raise ValueError("payload deve conter goal.goal_id válido.")
+
+        normalized_type = event_type.strip()
+        if normalized_type != "executive.goal.snapshot":
+            raise ValueError("event_type deve ser executive.goal.snapshot.")
+        normalized_severity = severity.strip()
+        payload_json = _json(payload)
+        now = utc_now()
+        with self._transaction() as db:
+            existing = db.execute(
+                """SELECT 1 FROM events
+                   WHERE event_type=?
+                     AND json_extract(payload_json, '$.goal.goal_id')=?
+                   LIMIT 1""",
+                (normalized_type, goal_id),
+            ).fetchone()
+            if existing is not None:
+                raise ValueError("goal_id já possui snapshot registrado.")
+
+            row = db.execute(
+                """SELECT COUNT(DISTINCT json_extract(payload_json, '$.goal.goal_id'))
+                   AS goal_count
+                   FROM events
+                   WHERE event_type=?
+                     AND json_type(payload_json, '$.goal.goal_id')='text'""",
+                (normalized_type,),
+            ).fetchone()
+            if int(row["goal_count"]) >= max_goals:
+                raise ValueError("Limite de objetivos ativos/históricos atingido.")
+
+            cursor = db.execute(
+                "INSERT INTO events(event_type,severity,payload_json,created_at) VALUES(?,?,?,?)",
+                (normalized_type, normalized_severity, payload_json, now),
+            )
+            return int(cursor.lastrowid)
+
+    def list_latest_goal_snapshots(
+        self, event_type: str, *, limit: int = 1000
+    ) -> list[dict]:
+        """Return the latest event snapshot for each goal_id in an event stream.
+
+        This is a keyed projection over the append-only log, not a recent-event
+        window. The expression index keeps lookups stable as one goal accumulates
+        many transitions.
+        """
+        if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 120:
+            raise ValueError("event_type deve ser texto não vazio.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit deve ser um inteiro entre 1 e 1000.")
+        with self._reader() as db:
+            rows = db.execute(
+                """
+                SELECT event.*
+                FROM events AS event
+                WHERE event.event_type=?
+                  AND json_type(event.payload_json, '$.goal.goal_id')='text'
+                  AND event.id=(
+                      SELECT MAX(latest.id)
+                      FROM events AS latest
+                      WHERE latest.event_type=event.event_type
+                        AND json_type(latest.payload_json, '$.goal.goal_id')='text'
+                        AND json_extract(latest.payload_json, '$.goal.goal_id')
+                            = json_extract(event.payload_json, '$.goal.goal_id')
+                  )
+                ORDER BY event.id DESC
+                LIMIT ?
+                """,
+                (event_type.strip(), limit),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "event_type": row["event_type"],
+                "severity": row["severity"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def list_goal_events(
+        self, event_type: str, goal_id: str, *, limit: int = 10
+    ) -> list[dict]:
+        """Return a goal's own recent snapshots, independent of global log volume."""
+        if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 120:
+            raise ValueError("event_type deve ser texto não vazio.")
+        if not isinstance(goal_id, str) or not goal_id.strip() or len(goal_id) > 512:
+            raise ValueError("goal_id deve ser texto não vazio.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit deve ser um inteiro entre 1 e 100.")
+        with self._reader() as db:
+            rows = db.execute(
+                """
+                SELECT *
+                FROM events
+                WHERE event_type=?
+                  AND json_type(payload_json, '$.goal.goal_id')='text'
+                  AND json_extract(payload_json, '$.goal.goal_id')=?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (event_type.strip(), goal_id.strip(), limit),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "event_type": row["event_type"],
+                "severity": row["severity"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def find_events_by_payload_value(
+        self,
+        event_type: str,
+        field: str,
+        value: str,
+        *,
+        limit: int = 2,
+    ) -> list[dict]:
+        """Find immutable events by one exact top-level JSON text field.
+
+        This targeted lookup avoids treating a bounded recent-event window as
+        the complete history during recovery. The JSON path is constructed only
+        after validating the field name; values remain SQL parameters.
+        """
+        if not isinstance(event_type, str) or not event_type.strip() or len(event_type) > 120:
+            raise ValueError("event_type deve ser texto não vazio.")
+        if (
+            not isinstance(field, str)
+            or not field
+            or len(field) > 80
+            or not (field[0].isalpha() or field[0] == "_")
+            or any(not (char.isalnum() or char == "_") for char in field)
+        ):
+            raise ValueError("field deve ser um identificador JSON simples.")
+        if not isinstance(value, str) or not value or len(value) > 512:
+            raise ValueError("value deve ser texto não vazio com até 512 caracteres.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit deve ser um inteiro entre 1 e 100.")
+        json_path = "$." + field
+        with self._reader() as db:
+            rows = db.execute(
+                """SELECT * FROM events
+                   WHERE event_type=? AND json_extract(payload_json, ?)=?
+                   ORDER BY id DESC LIMIT ?""",
+                (event_type.strip(), json_path, value, limit),
+            ).fetchall()
+        return [
+            {
+                "id": int(row["id"]),
+                "event_type": row["event_type"],
+                "severity": row["severity"],
+                "payload": json.loads(row["payload_json"]),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+
     def list_observations(
         self, limit: int = 100, category: str | None = None
     ) -> list[dict]:
@@ -1147,7 +1339,6 @@ class KnowledgeStore:
         confidence = _confidence(confidence)
         data_json = _json(data)
         limitations_json = _json(limitations or [])
-        payload_json = _json(event_payload or {})
         now = utc_now()
         with self._transaction() as db:
             observation = db.execute(
@@ -1156,12 +1347,152 @@ class KnowledgeStore:
                 VALUES(?,?,?,?,?,?,?)""",
                 (category, subject, data_json, source, confidence,
                  limitations_json, now))
+            linked_event_payload = dict(event_payload or {})
+            linked_event_payload["observation_id"] = int(observation.lastrowid)
             event = db.execute(
                 """INSERT INTO events(event_type,severity,payload_json,created_at)
                 VALUES(?,?,?,?)""",
-                (event_type, severity, payload_json, now))
+                (event_type, severity, _json(linked_event_payload), now))
             return {"observation_id": int(observation.lastrowid),
                     "event_id": int(event.lastrowid)}
+
+    def record_observation_and_event_once(
+        self,
+        category: str,
+        subject: str,
+        data: Any,
+        source: str,
+        event_type: str,
+        idempotency_key: str,
+        event_payload: dict | None = None,
+        confidence: float | None = None,
+        limitations: list[str] | None = None,
+        severity: str = "info",
+    ) -> dict[str, Any]:
+        """Persist an observation/event pair exactly once under a stable key.
+
+        The observation row, linked event and idempotency receipt share one
+        SQLite transaction. Reusing the key with different input is rejected.
+        """
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (category, subject, source, event_type)
+        ):
+            raise ValueError(
+                "category, subject, source e event_type precisam ser textos não vazios."
+            )
+        if len(event_type) > 120:
+            raise ValueError("Tipo de evento inválido.")
+        if (
+            not isinstance(idempotency_key, str)
+            or not idempotency_key.strip()
+            or len(idempotency_key) > 200
+        ):
+            raise ValueError("idempotency_key deve conter de 1 a 200 caracteres.")
+        if event_payload is not None and not isinstance(event_payload, dict):
+            raise ValueError("event_payload deve ser um dicionário ou None.")
+        if not isinstance(severity, str) or not severity.strip() or len(severity) > 20:
+            raise ValueError("severity inválida.")
+
+        normalized_type = event_type.strip()
+        normalized_severity = severity.strip()
+        normalized_key = idempotency_key.strip()
+        normalized_payload = dict(event_payload or {})
+        payload_json = _json(normalized_payload)
+        confidence = _confidence(confidence)
+        data_json = _json(data)
+        limitations_json = _json(limitations or [])
+        fingerprint = hashlib.sha256(
+            _json({
+                "category": category.strip(),
+                "subject": subject.strip(),
+                "source": source.strip(),
+                "data_json": data_json,
+                "confidence": confidence,
+                "limitations_json": limitations_json,
+                "event_type": normalized_type,
+                "severity": normalized_severity,
+                "payload_json": payload_json,
+            }).encode("utf-8")
+        ).hexdigest()
+        now = utc_now()
+
+        with self._transaction() as db:
+            existing = db.execute(
+                "SELECT payload_sha256,event_id FROM event_idempotency "
+                "WHERE idempotency_key=?",
+                (normalized_key,),
+            ).fetchone()
+            if existing is not None:
+                if existing["payload_sha256"] != fingerprint:
+                    raise ValueError(
+                        "idempotency_key já foi usada com outro conteúdo."
+                    )
+                event_row = db.execute(
+                    "SELECT payload_json FROM events WHERE id=?",
+                    (existing["event_id"],),
+                ).fetchone()
+                if event_row is None:
+                    raise RuntimeError("Recibo idempotente aponta para evento ausente.")
+                linked_payload = json.loads(event_row["payload_json"])
+                observation_id = linked_payload.get("observation_id")
+                if (
+                    isinstance(observation_id, bool)
+                    or not isinstance(observation_id, int)
+                    or observation_id < 1
+                ):
+                    raise ValueError(
+                        "Chave idempotente já pertence a evento sem observação vinculada."
+                    )
+                observation_exists = db.execute(
+                    "SELECT 1 FROM observations WHERE id=?",
+                    (observation_id,),
+                ).fetchone()
+                if observation_exists is None:
+                    raise RuntimeError("Evento idempotente aponta para observação ausente.")
+                return {
+                    "observation_id": observation_id,
+                    "event_id": int(existing["event_id"]),
+                    "created": False,
+                    "idempotency_key": normalized_key,
+                }
+
+            observation = db.execute(
+                """INSERT INTO observations(
+                    category,subject,data_json,source,confidence,limitations_json,created_at
+                ) VALUES(?,?,?,?,?,?,?)""",
+                (
+                    category.strip(),
+                    subject.strip(),
+                    data_json,
+                    source.strip(),
+                    confidence,
+                    limitations_json,
+                    now,
+                ),
+            )
+            observation_id = int(observation.lastrowid)
+            linked_payload = dict(normalized_payload)
+            linked_payload["observation_id"] = observation_id
+            event = db.execute(
+                "INSERT INTO events(event_type,severity,payload_json,created_at) "
+                "VALUES(?,?,?,?)",
+                (normalized_type, normalized_severity, _json(linked_payload), now),
+            )
+            event_id = int(event.lastrowid)
+            db.execute(
+                """INSERT INTO event_idempotency(
+                    idempotency_key,payload_sha256,event_id,created_at
+                ) VALUES(?,?,?,?)""",
+                (normalized_key, fingerprint, event_id, now),
+            )
+
+        return {
+            "observation_id": observation_id,
+            "event_id": event_id,
+            "created": True,
+            "idempotency_key": normalized_key,
+        }
 
     def record_experiment(self, hypothesis: str, method: str, result: str, conclusion: str,
                           metadata: dict | None = None, created_at: str | None = None) -> int:
