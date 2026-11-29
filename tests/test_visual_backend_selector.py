@@ -108,6 +108,26 @@ def test_invalid_manifest_and_missing_capability_block_selection():
     assert missing["reason"] == "backend_capability_missing"
 
 
+def test_procedural_render_is_not_selected_until_executor_support_exists():
+    scene = SceneSpec.default()
+    spec = ImageTaskSpec(
+        task_id="procedural-request-001",
+        operation="procedural_render",
+        scene_id=scene.scene_id,
+        scene_spec_sha256=scene.sha256(),
+        width=32,
+        height=24,
+        backend_preference="procedural",
+    )
+    result = VisualBackendSelector(FakeManifest(capability())).select(
+        spec, now=datetime(2026, 11, 24, 0, 2, tzinfo=timezone.utc)
+    )
+    assert result["status"] == "blocked"
+    assert result["reason"] == "no_compatible_backend_registered"
+    assert result["backend_selected"] is None
+    assert result["execution_performed"] is False
+
+
 def test_unregistered_neural_operation_is_not_fallback_to_cpu_pathtracer():
     spec = ImageTaskSpec(
         task_id="neural-task-001",
