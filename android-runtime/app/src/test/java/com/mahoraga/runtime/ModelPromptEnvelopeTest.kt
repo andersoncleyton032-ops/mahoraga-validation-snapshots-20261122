@@ -112,8 +112,6 @@ class ModelPromptEnvelopeTest {
             assertEquals("prompt_envelope_invalid_json", expected.message)
         }
     }
-}
-
 
     @Test
     fun rejectsSystemMessageAfterConversationHistory() {
@@ -177,3 +175,4 @@ class ModelPromptEnvelopeTest {
             assertEquals("prompt_envelope_message_count_invalid", expected.message)
         }
     }
+}
