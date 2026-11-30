@@ -43,7 +43,7 @@ def test_bonsai_profile_preserves_explicit_steps_and_supports_512_resolution():
         {"operation": "image_to_image", "source_asset_id": "source-001"},
         {"negative_prompt": "blurry"},
         {"guidance_scale": 3.0},
-        {"strength": 0.5},
+        {"operation": "image_to_image", "source_asset_id": "source-002", "strength": 0.5},
         {"backend_preference": "mnn"},
         {"backend_preference": "remote"},
         {"width": 256, "height": 512},
