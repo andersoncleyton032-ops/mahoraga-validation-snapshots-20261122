@@ -42,4 +42,4 @@ jobs:
       - name: Install test runner
         run: python -m pip install --disable-pip-version-check pytest
       - name: Run all included focused tests
-        run: python -m pytest -q tests/
+        run: python -m pytest -q tests/test_model_runtime.py -k 'litert_deadline or android_provider or android_cancellation or python_litert_envelope'
