@@ -364,6 +364,7 @@ public final class MainActivity extends Activity {
                         false
                 );
             }
+            final TermuxBridge.ExecutionResult authorizationResult = authorization;
             org.json.JSONObject authorizationReceipt =
                     parseSensorBridgePayload(authorization.stdout);
             if (!authorization.success || authorizationReceipt == null
@@ -377,7 +378,7 @@ public final class MainActivity extends Activity {
                     intentStatus.setText(
                             "A intenção não foi autorizada: "
                             + (authorizationReceipt == null
-                            ? (authorization.errorCode == null ? "invalid_receipt" : authorization.errorCode)
+                            ? (authorizationResult.errorCode == null ? "invalid_receipt" : authorizationResult.errorCode)
                             : authorizationReceipt.optString("status", "authorization_failed"))
                     );
                 });
@@ -435,6 +436,7 @@ public final class MainActivity extends Activity {
                                                 false
                                         );
                                     }
+                                    final TermuxBridge.ExecutionResult ingestionResult = receipt;
                                     boolean acknowledged = receipt.success
                                             && acknowledgeJournalRecord(
                                                     receipt.stdout,
@@ -443,12 +445,12 @@ public final class MainActivity extends Activity {
                                     runOnUiThread(() -> {
                                         activeNativeCaptureIntentId = null;
                                         if (isFinishing() || isDestroyed()) return;
-                                        intentStatus.setText(receipt.success
+                                        intentStatus.setText(ingestionResult.success
                                                 ? (acknowledged
-                                                ? formatSensorIngestionReceipt(receipt.stdout)
+                                                ? formatSensorIngestionReceipt(ingestionResult.stdout)
                                                 : "Núcleo recebeu ou reconheceu a amostra, mas a confirmação local falhou; repetição idempotente preservada.")
                                                 : "Integração da intenção pendente; amostra preservada na fila: "
-                                                + (receipt.errorCode == null ? "unknown_error" : receipt.errorCode));
+                                                + (ingestionResult.errorCode == null ? "unknown_error" : ingestionResult.errorCode));
                                         refreshSensorStatus();
                                     });
                                 }, "mahoraga-native-intent-ingestion");
