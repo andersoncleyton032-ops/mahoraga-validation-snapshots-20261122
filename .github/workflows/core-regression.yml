@@ -1,0 +1,50 @@
+name: Mahoraga Core Regression Suite
+
+on:
+  push:
+    branches: [main, "snapshot/**"]
+  pull_request:
+    branches: ["feat/**", main, "integration/**", "consolidation/**", "hardening/**", "research/**", "architecture/**", "implementation/**", "cognition/**", "rebase/**", "docs/**", "work/**", "fix/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.14"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install test runner
+        run: python -m pip install --upgrade pip pytest numpy
+
+      - name: Compile Python modules
+        run: python -m compileall -q agent
+
+      - name: Run complete regression suite
+        run: python -m pytest -q --tb=short --junitxml=pytest-results.xml
+
+      - name: Upload regression diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-regression-${{ matrix.python-version }}
+          path: pytest-results.xml
+          if-no-files-found: ignore
+          retention-days: 7
