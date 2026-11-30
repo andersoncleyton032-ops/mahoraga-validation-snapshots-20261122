@@ -297,9 +297,7 @@ def test_ci_workflow_covers_stacked_fix_and_research_pr_bases():
 
 
 def test_ci_job_timeout_covers_declared_sequential_stage_budgets():
-    workflow = (ROOT / ".github" / "workflows" / "physics-tests.yml").read_text(
-        encoding="utf-8"
-    )
+    workflow = _physics_workflow_text()
     test_job = workflow.split("  test:", 1)[1]
     timeout_match = re.search(r"timeout-minutes:\s*(\d+)", test_job)
     assert timeout_match is not None
