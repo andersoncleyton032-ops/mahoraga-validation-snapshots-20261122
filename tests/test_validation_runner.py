@@ -74,6 +74,7 @@ def test_visual_profile_includes_all_governed_image_pipeline_contract_suites():
         "tests/test_bonsai_image_contract.py",
         "tests/test_image_asset.py",
         "tests/test_image_asset_verifier.py",
+        "tests/test_artifact_store.py",
         "tests/test_image_task.py",
         "tests/test_visual_backend_selector.py",
         "tests/test_visual_creation.py",
