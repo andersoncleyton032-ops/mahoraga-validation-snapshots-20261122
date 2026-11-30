@@ -1622,3 +1622,51 @@ def test_litert_deadline_includes_conversation_cleanup_duration(tmp_path, monkey
 
     assert state["cleanup_started"] is True
     backend.close()
+
+
+
+def test_android_provider_requires_deadline_receipt_for_completed_result():
+    backend = AndroidContentProviderBackend()
+    backend._loaded = True
+    calls = []
+    outputs = iter([
+        "Result: Bundle[{status=accepted}]",
+        "Result: Bundle[{status=completed, text_b64=bGF0ZQ==}]",
+    ])
+
+    def fake_call(method, arg=None, timeout_seconds=15.0):
+        calls.append(method)
+        return next(outputs)
+
+    backend._call = fake_call
+    request = ResourceRequest(task_class="interactive", max_duration_seconds=5)
+
+    with pytest.raises(ModelRuntimeError, match="deadline receipt"):
+        backend.generate("prompt", request=request)
+
+    # Keep a malformed terminal result for diagnosis; do not acknowledge it.
+    assert calls == ["infer", "result"]
+
+
+def test_android_provider_acknowledges_and_rejects_deadline_overrun_result():
+    backend = AndroidContentProviderBackend()
+    backend._loaded = True
+    calls = []
+    outputs = iter([
+        "Result: Bundle[{status=accepted}]",
+        "Result: Bundle[{status=completed, deadline_met=false, text_b64=bGF0ZQ==}]",
+        "Result: Bundle[{status=acknowledged}]",
+    ])
+
+    def fake_call(method, arg=None, timeout_seconds=15.0):
+        calls.append((method, arg))
+        return next(outputs)
+
+    backend._call = fake_call
+    request = ResourceRequest(task_class="interactive", max_duration_seconds=5)
+
+    with pytest.raises(ModelDeadlineExceeded, match="duration budget"):
+        backend.generate("prompt", request=request)
+
+    assert [method for method, _ in calls] == ["infer", "result", "ack"]
+    assert calls[-1][1] == calls[0][1]
