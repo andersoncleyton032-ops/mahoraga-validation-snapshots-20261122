@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `e6f3df5508e5ece05dc5013073144f41f96fc9ec`
+Private source HEAD represented by this validation snapshot: `19d7635008257e1cd696e61c7f1ee2b90aa43cd8`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -92,6 +92,10 @@ The private branch now resolves relative `--database` paths beneath the explicit
 ## ResourceArbiter process-scope hardening — 30/11/2026
 
 The private branch now allows multiple `IntegratedCore` instances in the same Python process to share one reservation pool when they use the same canonical project-root coordination key. Reservations, lock and HMAC secret are shared; distinct scopes remain isolated. Cross-process coordination is explicitly not implemented. The exact `agent/resource_arbiter.py` and `tests/test_resource_arbiter.py` blobs are included in this snapshot update and are exercised by the full included Python regression suite.
+
+## ResourceArbiter test fixture correction — 30/11/2026
+
+The first execution of the newly included `tests/test_resource_arbiter.py` exposed two pre-existing test assumptions: aggregate RAM/runtime tests requested a second task while each session allowed only one concurrent task, so the earlier concurrency gate correctly fired first. The test helper now allows those two aggregate-budget scenarios to explicitly use `max_concurrent_tasks=2`; tests that verify the one-task limit retain the default of 1. The implementation was not weakened. The updated test blob is included in this snapshot rerun.
 
 ## Explicit validation boundary
 

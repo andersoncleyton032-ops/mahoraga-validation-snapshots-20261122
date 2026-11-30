@@ -47,14 +47,14 @@ class PolicyAwareAutonomy(FakeAutonomy):
         return super().evaluate_work(session, request)
 
 
-def session(*, ram=256, seconds=20, mode="foreground_charging"):
+def session(*, ram=256, seconds=20, mode="foreground_charging", concurrent=1):
     return {
         "status": "bounded",
         "mode": mode,
         "budget": {
             "max_task_ram_mb": ram,
             "max_task_seconds": seconds,
-            "max_concurrent_tasks": 1,
+            "max_concurrent_tasks": concurrent,
         },
     }
 
@@ -72,7 +72,7 @@ def request(task_id="task-1", *, workload="image_generation", ram=100, seconds=5
 
 def test_reservation_tracks_shared_ram_and_runtime_and_release_is_single_use():
     arbiter = ModelResourceArbiter(FakeAutonomy())
-    first = arbiter.reserve(session(), request("image", ram=100, seconds=5))
+    first = arbiter.reserve(session(concurrent=2), request("image", ram=100, seconds=5))
     assert first["allowed"] is True
     assert first["execution_performed"] is False
     assert first["active_usage"] == {
@@ -81,7 +81,7 @@ def test_reservation_tracks_shared_ram_and_runtime_and_release_is_single_use():
         "reservation_count": 1,
     }
 
-    second = arbiter.reserve(session(), request("language", workload="language_inference", ram=157, seconds=5))
+    second = arbiter.reserve(session(concurrent=2), request("language", workload="language_inference", ram=157, seconds=5))
     assert second["allowed"] is False
     assert second["reason"] == "aggregate_memory_budget_exceeded"
 
@@ -93,9 +93,9 @@ def test_reservation_tracks_shared_ram_and_runtime_and_release_is_single_use():
 
 def test_aggregate_runtime_budget_is_shared_between_workloads():
     arbiter = ModelResourceArbiter(FakeAutonomy())
-    first = arbiter.reserve(session(ram=256, seconds=8), request("first", ram=20, seconds=5))
+    first = arbiter.reserve(session(ram=256, seconds=8, concurrent=2), request("first", ram=20, seconds=5))
     assert first["allowed"] is True
-    second = arbiter.reserve(session(ram=256, seconds=8), request("second", ram=20, seconds=4))
+    second = arbiter.reserve(session(ram=256, seconds=8, concurrent=2), request("second", ram=20, seconds=4))
     assert second["allowed"] is False
     assert second["reason"] == "aggregate_runtime_budget_exceeded"
 
