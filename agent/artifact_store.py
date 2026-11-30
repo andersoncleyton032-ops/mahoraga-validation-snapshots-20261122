@@ -164,8 +164,14 @@ class ArtifactStore:
             ):
                 raise ArtifactStoreError("Diretório pai do artefato não é privado e canônico.")
             before = os.lstat(path)
-            if not stat.S_ISREG(before.st_mode) or stat.S_ISLNK(before.st_mode):
-                raise ArtifactStoreError("Entrada do ArtifactStore não é arquivo regular.")
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or stat.S_ISLNK(before.st_mode)
+                or before.st_nlink != 1
+            ):
+                raise ArtifactStoreError(
+                    "Entrada do ArtifactStore não é arquivo regular ou possui hard links."
+                )
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
             descriptor = os.open(path, flags)
             after = os.fstat(descriptor)
@@ -174,6 +180,7 @@ class ArtifactStore:
                 or before.st_dev != after.st_dev
                 or before.st_ino != after.st_ino
                 or after.st_size > max_bytes
+                or after.st_nlink != 1
             ):
                 raise ArtifactStoreError("Arquivo mudou ou excedeu o limite durante a leitura.")
             content = bytearray()
