@@ -487,6 +487,8 @@ class LiteRTLMBackend:
 
     # Must match the Android ModelPromptEnvelope contract (32 messages).
     MAX_STRUCTURED_MESSAGES = 32
+    MAX_STRUCTURED_MESSAGE_CHARS = 20_000
+    MAX_STRUCTURED_TOTAL_CHARS = 50_000
 
     DEFAULT_THINKING_BUDGET = {
         "interactive": 256,
