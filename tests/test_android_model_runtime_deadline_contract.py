@@ -51,7 +51,7 @@ def test_android_provider_cancel_request_targets_exact_request_id():
     assert calls == [("cancel", "request-exact")]
 
 
-def test_android_provider_maps_cancelled_terminal_state_and_acknowledges_it():
+def test_android_provider_maps_cancelled_terminal_state_and_acknowledges_it(monkeypatch):
     backend = AndroidContentProviderBackend()
     backend._loaded = True
     calls = []
@@ -66,13 +66,17 @@ def test_android_provider_maps_cancelled_terminal_state_and_acknowledges_it():
         return next(outputs)
 
     backend._call = fake_call
+    monkeypatch.setattr(
+        "agent.model_runtime.uuid.uuid4",
+        lambda: types.SimpleNamespace(hex="req-cancelled"),
+    )
     request = ResourceRequest(task_class="interactive", max_duration_seconds=5)
 
     with pytest.raises(ModelInferenceCancelled, match="cancelled"):
         backend.generate("prompt", request=request)
 
     assert [method for method, _ in calls] == ["infer", "result", "ack"]
-    assert calls[-1][1] == calls[0][1]
+    assert calls[-1][1] == "req-cancelled"
 
 
 def test_android_provider_timeout_cancels_exact_request_and_acks_terminal(monkeypatch):
@@ -101,8 +105,14 @@ def test_android_provider_timeout_cancels_exact_request_and_acks_terminal(monkey
         lambda: types.SimpleNamespace(hex="req-timeout"),
     )
     clock = iter([0.0, 0.0, 31.0, 31.0, 31.0])
-    monkeypatch.setattr("agent.model_runtime.time.monotonic", lambda: next(clock))
-    monkeypatch.setattr("agent.model_runtime.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        model_runtime_module,
+        "time",
+        types.SimpleNamespace(
+            monotonic=lambda: next(clock),
+            sleep=lambda _seconds: None,
+        ),
+    )
 
     with pytest.raises(ModelInferenceCancelled, match="wait budget expired"):
         backend.generate(
@@ -174,8 +184,14 @@ def test_android_provider_timeout_keeps_pending_result_unacknowledged(monkeypatc
         lambda: types.SimpleNamespace(hex="req-still-pending"),
     )
     clock = iter([0.0, 0.0, 31.0, 31.0, 31.0, 42.0])
-    monkeypatch.setattr("agent.model_runtime.time.monotonic", lambda: next(clock))
-    monkeypatch.setattr("agent.model_runtime.time.sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        model_runtime_module,
+        "time",
+        types.SimpleNamespace(
+            monotonic=lambda: next(clock),
+            sleep=lambda _seconds: None,
+        ),
+    )
 
     with pytest.raises(ModelDeadlineExceeded, match="no terminal result arrived"):
         backend.generate(
@@ -211,8 +227,14 @@ def test_android_cancellation_terminal_poll_never_exceeds_remaining_deadline(mon
             return "Result: Bundle[{status=pending}]"
         raise AssertionError(f"unexpected provider method: {method}")
 
-    monkeypatch.setattr(model_runtime_module.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(model_runtime_module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        model_runtime_module,
+        "time",
+        types.SimpleNamespace(
+            monotonic=fake_monotonic,
+            sleep=lambda _seconds: None,
+        ),
+    )
     monkeypatch.setattr(backend, "_call", fake_call)
     monkeypatch.setattr(
         backend, "cancel_request", lambda request_id: "cancellation_requested"

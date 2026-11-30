@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `6f4b09713f647be7c832b9a953bc86b646082670`
+Private source HEAD represented by this validation snapshot: `401131c8658f8fd25706e496623f56f28081a538`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -142,6 +142,10 @@ The first attempt to mirror the entire private `tests/test_model_runtime.py` sui
 ## Android request-ID cancellation contract tests — 30/11/2026
 
 The isolated ModelRuntime contract file now also covers exact request-ID cancellation, terminal cancelled-result ACK, bounded post-timeout polling, no ACK on cancellation transport failure or still-pending results, and per-poll IPC timeout capped to remaining terminal budget. The Python client code is present in `agent/model_runtime.py`; Kotlin provider implementation remains in separate stacked Draft PRs #190/#192 and is not integrated into this candidate. These are Python fake-provider contract tests, not device/ContentProvider integration tests.
+
+## Request-cancellation test fixture correction — 30/11/2026
+
+The first run of the expanded cancellation contract had two test-only failures: one compared the ACK request ID to the entire serialized infer payload, and one patched the process-global `time` module, allowing pytest's own clock reads to consume the fake iterator. The assertions now compare the explicit request ID, and the tests replace only `agent.model_runtime.time` with a local fake clock. The implementation was not weakened. The rerun will re-execute the same 684-test included suite.
 
 ## Explicit validation boundary
 
