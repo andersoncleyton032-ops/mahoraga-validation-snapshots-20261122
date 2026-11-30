@@ -3,6 +3,7 @@ import json
 import sys
 import types
 import time
+import threading
 import pytest
 
 import agent.model_runtime as model_runtime_module

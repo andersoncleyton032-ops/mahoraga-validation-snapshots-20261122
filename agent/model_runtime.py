@@ -485,6 +485,9 @@ class ModelResourcePolicy:
 class LiteRTLMBackend:
     """Official LiteRT-LM Python API; one fresh conversation per Mahoraga inference."""
 
+    # Must match the Android ModelPromptEnvelope contract (32 messages).
+    MAX_STRUCTURED_MESSAGES = 32
+
     DEFAULT_THINKING_BUDGET = {
         "interactive": 256,
         "reasoning": 1024,
