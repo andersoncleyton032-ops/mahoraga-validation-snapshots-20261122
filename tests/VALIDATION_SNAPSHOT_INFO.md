@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `9eff95cf806dee4fe38fb906c0b7b55acc99898a`
+Private source HEAD represented by this validation snapshot: `fb35d7832b35cff77bd87e742bac4ac5cbf9be3c`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -84,6 +84,10 @@ Private branch `fix/visual-executor-connectome-347-20261129` is currently at `9e
 - `tests/test_research_orchestrator.py`
 - `tests/test_validation_runner.py` (workflow fixture fallback)
 
+
+## VisualDocumentLab headless path hardening — 30/11/2026
+
+The private branch now resolves relative `--database` paths beneath the explicit `--root` and rejects relative aliases of the canonical KnowledgeStore before opening it. Two regression tests were added to `tests/test_visual_document_lab.py`. The exact source/test blobs are included in this snapshot update and the focused visual slice reruns them.
 
 ## Explicit validation boundary
 

@@ -10,7 +10,11 @@ import pytest
 
 from agent.store import KnowledgeStore
 from agent.visual_document_store import VisualDocumentConflictError, VisualDocumentStore
-from scripts.visual_document_lab import VisualDocumentLab, main as visual_lab_main
+from scripts.visual_document_lab import (
+    VisualDocumentLab,
+    _resolve_database_path,
+    main as visual_lab_main,
+)
 
 
 class HeadlessCore:
@@ -467,3 +471,14 @@ def test_visual_lab_cli_refuses_canonical_database_before_store_or_core_initiali
         ])
 
     assert canonical.stat().st_size == 0
+
+def test_visual_lab_resolves_relative_database_under_explicit_root(tmp_path):
+    resolved = _resolve_database_path(tmp_path, Path("state/lab.sqlite3"))
+
+    assert resolved == (tmp_path / "state" / "lab.sqlite3").resolve()
+
+
+def test_visual_lab_rejects_relative_alias_of_canonical_database(tmp_path):
+    with pytest.raises(ValueError, match="banco canônico"):
+        _resolve_database_path(tmp_path, Path("memory/mahoraga.sqlite3"))
+

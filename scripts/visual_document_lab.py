@@ -31,7 +31,10 @@ from agent.visual_scene_compiler import compile_visual_image_task
 def _resolve_database_path(root: Path, database: Path) -> Path:
     """Resolve an explicit lab database while refusing the canonical core store."""
     resolved_root = root.expanduser().resolve()
-    resolved_database = database.expanduser().resolve()
+    expanded_database = database.expanduser()
+    if not expanded_database.is_absolute():
+        expanded_database = resolved_root / expanded_database
+    resolved_database = expanded_database.resolve()
     canonical_databases = {
         (resolved_root / "memory" / "mahoraga.sqlite3").resolve(),
         (_REPOSITORY_ROOT / "memory" / "mahoraga.sqlite3").resolve(),
