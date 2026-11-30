@@ -7,6 +7,9 @@ on:
       - "android-runtime/**"
       - "agent/android_workmanager_wake.py"
       - "agent/background_capabilities.py"
+      - "agent/capability_manifest.py"
+      - "config/capability_manifest.json"
+      - "tests/test_background_worker_preflight.py"
       - "scripts/mahoraga_background_worker.py"
       - "tests/test_android_workmanager_wake.py"
       - "tests/test_background_capabilities.py"
@@ -50,7 +53,7 @@ jobs:
       - name: Run Android Runtime Python contract tests
         run: |
           python3 -m pip install pytest==9.2.0
-          python3 -m pytest -q tests/test_android_runtime_sandbox_policy.py tests/test_android_workmanager_wake.py
+          python3 -m pytest -q tests/test_android_runtime_sandbox_policy.py tests/test_android_workmanager_wake.py tests/test_background_worker_preflight.py
 
       - name: Compile Android bridge and run unit tests
         run: gradle -p android-runtime --no-daemon testDebugUnitTest assembleDebug
