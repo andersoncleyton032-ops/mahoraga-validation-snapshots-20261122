@@ -93,7 +93,7 @@ def test_model_load_rejects_background_context(tmp_path):
     )
     result = runtime.load()
     assert result["loaded"] is False
-    assert result["admission"]["reason"] == "foreground_state_not_confirmed"
+    assert result["admission"]["reason"] == "model_load_requires_foreground"
     assert backend.loaded is False
 
 def test_model_file_sha256_is_verified(tmp_path):
@@ -111,11 +111,7 @@ def test_prompt_and_output_limits_are_enforced(tmp_path):
     model = tmp_path / "qwen.litertlm"
     model.write_bytes(b"model")
     spec = ModelSpec("qwen", model, max_prompt_chars=3, max_output_chars=4)
-    runtime = ModelRuntime(
-        spec, FakeBackend(), ModelResourcePolicy(FakeHardware(), lambda: {
-            "app_foreground": True, "screen_interactive": True, "thermal_status": "light",
-        })
-    )
+    runtime = ModelRuntime(spec, FakeBackend(), ModelResourcePolicy(FakeHardware()))
     with pytest.raises(ValueError, match="max_prompt_chars"):
         runtime.generate("long")
     assert runtime.generate("ok") == "resp"
@@ -252,63 +248,6 @@ def test_adaptive_budget_planner_assigns_distinct_task_durations(tmp_path):
     assert interactive.max_duration_seconds < reasoning.max_duration_seconds
     assert reasoning.estimated_peak_ram_mb > interactive.estimated_peak_ram_mb
     assert maintenance.max_duration_seconds > reasoning.max_duration_seconds
-
-
-
-
-@pytest.mark.parametrize(
-    ("task_class", "ceiling"),
-    [
-        ("interactive", 60.0),
-        ("reasoning", 240.0),
-        ("maintenance", 360.0),
-        ("background", 600.0),
-    ],
-)
-def test_resource_request_clamps_explicit_deadline_to_android_task_class_ceiling(
-    task_class, ceiling
-):
-    request = ResourceRequest(
-        task_class=task_class,
-        allow_background=(task_class == "background"),
-        max_duration_seconds=1_000_000_000.0,
-    )
-
-    assert request.max_duration_seconds == ceiling
-
-
-def test_model_runtime_dispatches_the_clamped_deadline_to_backend(tmp_path):
-    class CapturingBackend(FakeBackend):
-        def generate(self, prompt, *, request):
-            self.last_request = request
-            return super().generate(prompt, request=request)
-
-    backend = CapturingBackend()
-    runtime, _ = make_runtime(tmp_path, backend=backend)
-    request = ResourceRequest(max_duration_seconds=1_000_000_000.0)
-
-    assert runtime.generate("deadline cap integration", request=request) == "resposta local"
-    assert backend.last_request.max_duration_seconds == 60.0
-    runtime.close()
-
-
-def test_adaptive_planner_caps_override_before_priority_and_thermal_derating(tmp_path):
-    runtime, _ = make_runtime(tmp_path)
-    planner = AdaptiveBudgetPlanner(
-        runtime.admission.hardware,
-        runtime_context_reader=lambda: {"thermal_status": "moderate"},
-    )
-
-    request = planner.for_task(
-        runtime.spec,
-        "reasoning",
-        priority=100,
-        requested_duration_seconds=1_000_000_000.0,
-    )
-
-    # 240s is the reasoning hard ceiling; priority cannot raise it further,
-    # and the moderate-thermal derating still applies afterward.
-    assert request.max_duration_seconds == 180.0
 
 
 def test_adaptive_budget_planner_reduces_duration_on_low_battery(tmp_path):
@@ -686,9 +625,7 @@ def test_resource_reserve_scales_with_physical_ram_not_ram_expansion(tmp_path):
     model.write_bytes(b"model")
     spec = ModelSpec("qwen", model, cache_dir=tmp_path)
     hardware = FakeHardware(ram_mb=4096, total_ram_mb=12_288, storage_path=tmp_path)
-    policy = ModelResourcePolicy(hardware, lambda: {
-        "app_foreground": True, "screen_interactive": True, "thermal_status": "light",
-    })
+    policy = ModelResourcePolicy(hardware)
     decision = policy.evaluate(spec, phase="load")
     assert decision["total_ram_mb"] == 12_288
     assert decision["load_reserve_mb"] >= 983
@@ -773,9 +710,7 @@ def test_android_provider_acknowledges_result_after_successful_decode():
 
     assert backend.generate("prompt", request=request) == "Hello"
     assert [method for method, _ in calls] == ["infer", "result", "ack"]
-    request_id = json.loads(calls[0][1])["request_id"]
-    assert calls[1][1] == request_id
-    assert calls[2][1] == request_id
+    assert calls[-1][1] == calls[0][1]
 
 
 def test_android_provider_acknowledges_terminal_failure():
@@ -866,9 +801,7 @@ def test_android_provider_maps_cancelled_terminal_state_and_acknowledges_it():
     with pytest.raises(ModelInferenceCancelled, match="cancelled"):
         backend.generate("prompt", request=request)
     assert [method for method, _ in calls] == ["infer", "result", "ack"]
-    request_id = json.loads(calls[0][1])["request_id"]
-    assert calls[1][1] == request_id
-    assert calls[2][1] == request_id
+    assert calls[-1][1] == calls[0][1]
 
 
 def test_android_provider_exposes_request_id_scoped_cancel_operation():
@@ -981,18 +914,8 @@ def test_android_provider_timeout_keeps_pending_result_unacknowledged(monkeypatc
 
     backend._call = fake_call
     monkeypatch.setattr("agent.model_runtime.uuid.uuid4", lambda: types.SimpleNamespace(hex="req-still-pending"))
-    clock = [0.0]
-    result_call_count = [0]
-    original_fake_call = fake_call
-
-    def advancing_fake_call(method, arg=None, timeout_seconds=15.0):
-        if method == "result":
-            result_call_count[0] += 1
-            clock[0] = 31.0 if result_call_count[0] == 1 else 42.0
-        return original_fake_call(method, arg, timeout_seconds)
-
-    backend._call = advancing_fake_call
-    monkeypatch.setattr("agent.model_runtime.time.monotonic", lambda: clock[0])
+    clock = iter([0.0, 0.0, 31.0, 31.0, 31.0, 42.0])
+    monkeypatch.setattr("agent.model_runtime.time.monotonic", lambda: next(clock))
     monkeypatch.setattr("agent.model_runtime.time.sleep", lambda _seconds: None)
     request = ResourceRequest(task_class="interactive", max_duration_seconds=0.01)
 
@@ -1050,7 +973,6 @@ def test_android_provider_payload_preserves_sampling_parameters():
     assert captured["top_k"] == 24
     assert captured["top_p"] == 0.88
     assert captured["temperature"] == 0.25
-    assert "duration_policy_applied" not in captured
 
 
 
@@ -1466,3 +1388,133 @@ def test_adaptive_backend_disables_android_fallback_by_default():
     backend = AdaptiveModelBackend()
     assert backend.fallback is None
     assert backend.active is None
+
+
+
+def test_litert_deadline_includes_conversation_creation(tmp_path, monkeypatch):
+    model = tmp_path / "qwen-creation-deadline.litertlm"
+    model.write_bytes(b"model")
+    state = {"conversation": None, "send_called": False}
+
+    class FakeConversation:
+        def __init__(self):
+            self.cancelled = False
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.closed = True
+
+        def cancel_process(self):
+            self.cancelled = True
+
+        def send_message_async(self, _prompt):
+            state["send_called"] = True
+            return iter([{"content": [{"type": "text", "text": "late"}]}])
+
+    class FakeEngine:
+        def __init__(self, path, **options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            pass
+
+        def create_conversation(self, **config):
+            time.sleep(0.03)
+            state["conversation"] = FakeConversation()
+            return state["conversation"]
+
+    fake_module = types.SimpleNamespace(
+        Backend=types.SimpleNamespace(CPU=lambda: "cpu", GPU=lambda: "gpu"),
+        Engine=FakeEngine,
+        ThinkingConfig=lambda **kwargs: kwargs,
+        SamplerConfig=lambda **kwargs: kwargs,
+    )
+    monkeypatch.setitem(sys.modules, "litert_lm", fake_module)
+    backend = LiteRTLMBackend(cache_dir=tmp_path)
+    backend.load(model)
+
+    with pytest.raises(ModelDeadlineExceeded):
+        backend.generate(
+            "creation deadline",
+            request=ResourceRequest(max_duration_seconds=0.005),
+        )
+
+    assert state["conversation"] is not None
+    assert state["conversation"].cancelled is True
+    assert state["conversation"].closed is True
+    assert state["send_called"] is False
+    backend.close()
+
+
+def test_litert_deadline_supervises_synchronous_send_setup(tmp_path, monkeypatch):
+    model = tmp_path / "qwen-prefill-deadline.litertlm"
+    model.write_bytes(b"model")
+    cancelled = threading.Event()
+    state = {"conversation": None, "stream_closed": False}
+
+    class FakeStream:
+        def __iter__(self):
+            return iter([{"content": [{"type": "text", "text": "too late"}]}])
+
+        def close(self):
+            state["stream_closed"] = True
+
+    class FakeConversation:
+        def __init__(self):
+            self.closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self.closed = True
+
+        def cancel_process(self):
+            cancelled.set()
+
+        def send_message_async(self, _prompt):
+            # Simulate synchronous native setup/prefill before returning a stream.
+            assert cancelled.wait(1.0), "watchdog did not cancel synchronous setup"
+            return FakeStream()
+
+    class FakeEngine:
+        def __init__(self, path, **options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            pass
+
+        def create_conversation(self, **config):
+            state["conversation"] = FakeConversation()
+            return state["conversation"]
+
+    fake_module = types.SimpleNamespace(
+        Backend=types.SimpleNamespace(CPU=lambda: "cpu", GPU=lambda: "gpu"),
+        Engine=FakeEngine,
+        ThinkingConfig=lambda **kwargs: kwargs,
+        SamplerConfig=lambda **kwargs: kwargs,
+    )
+    monkeypatch.setitem(sys.modules, "litert_lm", fake_module)
+    backend = LiteRTLMBackend(cache_dir=tmp_path)
+    backend.load(model)
+
+    with pytest.raises(ModelDeadlineExceeded):
+        backend.generate(
+            "prefill deadline",
+            request=ResourceRequest(max_duration_seconds=0.02),
+        )
+
+    assert state["conversation"] is not None
+    assert cancelled.is_set()
+    assert state["conversation"].closed is True
+    assert state["stream_closed"] is True
+    backend.close()

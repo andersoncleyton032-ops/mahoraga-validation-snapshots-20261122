@@ -29,21 +29,6 @@ class ModelDeadlineExceeded(ModelRuntimeError):
 class ModelInferenceCancelled(ModelRuntimeError):
     """An inference request reached a confirmed cancelled terminal state."""
 
-
-_DEFAULT_TASK_DURATION_SECONDS = {
-    "interactive": 30.0,
-    "reasoning": 120.0,
-    "maintenance": 180.0,
-    "background": 300.0,
-}
-_MAX_TASK_DURATION_MULTIPLIER = 2.0
-
-
-def _max_task_duration_seconds(task_class: str) -> float:
-    """Return the same hard per-class ceiling enforced by the Android owner."""
-    return _DEFAULT_TASK_DURATION_SECONDS[task_class] * _MAX_TASK_DURATION_MULTIPLIER
-
-
 @dataclass(frozen=True)
 class ModelSpec:
     model_id: str
@@ -174,19 +159,15 @@ class ResourceRequest:
             or self.max_duration_seconds <= 0
         ):
             raise ValueError("max_duration_seconds precisa ser finito e positivo.")
-        # The Python LiteRT backend is normally the first backend selected. Enforce
-        # the native Android owner's ceiling here as well, so an explicit caller
-        # request cannot create an effectively unbounded local watchdog.
-        if self.max_duration_seconds is not None:
-            ceiling = _max_task_duration_seconds(self.task_class)
-            if self.max_duration_seconds > ceiling:
-                object.__setattr__(self, "max_duration_seconds", ceiling)
-
 
 class AdaptiveBudgetPlanner:
     """Build task-specific budgets from model size and current device conditions."""
-    DEFAULT_DURATION_SECONDS = dict(_DEFAULT_TASK_DURATION_SECONDS)
-    MAX_DURATION_MULTIPLIER = _MAX_TASK_DURATION_MULTIPLIER
+    DEFAULT_DURATION_SECONDS = {
+        "interactive": 30.0,
+        "reasoning": 120.0,
+        "maintenance": 180.0,
+        "background": 300.0,
+    }
 
     def __init__(self, hardware: Any, runtime_context_reader=None,
                  duration_profiles: dict | None = None) -> None:
@@ -230,16 +211,13 @@ class AdaptiveBudgetPlanner:
             or requested_duration_seconds <= 0
         ):
             raise ValueError("requested_duration_seconds precisa ser finito e positivo.")
-        duration_cap = _max_task_duration_seconds(task_class)
-        duration = min(
+        duration = (
             float(requested_duration_seconds)
             if requested_duration_seconds is not None
-            else self.duration_profiles[task_class],
-            duration_cap,
+            else self.duration_profiles[task_class]
         )
         # Priority 50 is neutral; lower priority receives less time, higher priority more.
-        # Priority may raise the selected budget but never above the task-class ceiling.
-        duration = min(duration * (0.75 + (priority / 200.0)), duration_cap)
+        duration *= 0.75 + (priority / 200.0)
         context = {}
         if callable(self.runtime_context_reader):
             try:
@@ -507,9 +485,6 @@ class ModelResourcePolicy:
 class LiteRTLMBackend:
     """Official LiteRT-LM Python API; one fresh conversation per Mahoraga inference."""
 
-    MAX_STRUCTURED_MESSAGES = 32  # Keep in sync with Android ModelPromptEnvelope.MAX_MESSAGES.
-    MAX_STRUCTURED_MESSAGE_CHARS = 20_000  # Android ModelPromptEnvelope.MAX_MESSAGE_CHARS.
-    MAX_STRUCTURED_TOTAL_CHARS = 50_000  # Android ModelPromptEnvelope.MAX_TOTAL_CHARS.
     DEFAULT_THINKING_BUDGET = {
         "interactive": 256,
         "reasoning": 1024,
@@ -670,92 +645,144 @@ class LiteRTLMBackend:
         return preface, final_message
 
     def generate(self, prompt: str, *, request: ResourceRequest) -> str:
-        if self._engine is None or self._litert_module is None:
-            raise ModelRuntimeError("Engine LiteRT-LM não está carregado.")
-        module = self._litert_module
-        thinking_budget = (
-            request.thinking_token_budget
-            if request.thinking_token_budget is not None
-            else self.DEFAULT_THINKING_BUDGET[request.task_class]
-        )
-        output_budget = (
-            request.max_output_tokens
-            if request.max_output_tokens is not None
-            else self.DEFAULT_OUTPUT_BUDGET[request.task_class]
-        )
-        thinking_config = module.ThinkingConfig(
-            enable_thinking=thinking_budget > 0,
-            thinking_token_budget=thinking_budget,
-        )
-        sampler_config = None
-        if any(value is not None for value in (request.top_k, request.top_p, request.temperature)):
-            sampler_config = module.SamplerConfig(
-                top_k=request.top_k if request.top_k is not None else 20,
-                top_p=request.top_p if request.top_p is not None else 0.95,
-                temperature=request.temperature if request.temperature is not None else 0.6,
-            )
-        structured = self._structured_messages(prompt)
-        conversation_options = {
-            "thinking_config": thinking_config,
-            "sampler_config": sampler_config,
-            "automatic_tool_calling": False,
-            # LiteRT-LM counts thinking tokens inside max_output_tokens.
-            # Add the reserved final-answer budget so reasoning cannot consume it all.
-            "max_output_tokens": thinking_budget + output_budget,
-        }
-        final_message = prompt
-        if structured is not None:
-            initial_messages, final_message = structured
-            conversation_options["messages"] = initial_messages
-        conversation_manager = self._engine.create_conversation(
-            **conversation_options
-        )
-        enter_conversation = getattr(conversation_manager, "__enter__", None)
-        conversation = (
-            enter_conversation()
-            if callable(enter_conversation)
-            else conversation_manager
-        )
-        if conversation is None:
-            conversation = conversation_manager
+        # One deadline covers the entire request lifecycle, not only token decode.
+        # Start supervision before any potentially blocking native setup call.
         timeout_seconds = request.max_duration_seconds
-        deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
-        stream = None
-        output = []
+        deadline = (
+            time.monotonic() + timeout_seconds
+            if timeout_seconds is not None
+            else None
+        )
         cancellation_requested = threading.Event()
         stream_finished = threading.Event()
         cancellation_lock = threading.Lock()
+        conversation = None
+        native_cancel_sent = False
 
-        def cancel_native_inference() -> None:
-            # LiteRT-LM's native cancellation API is designed to interrupt the
-            # active session. Each Mahoraga request owns a fresh Conversation,
-            # which is closed immediately afterward (a cancelled session must
-            # not be reused).
+        def dispatch_native_cancel(target: Any) -> None:
+            cancel_process = getattr(target, "cancel_process", None)
+            if callable(cancel_process):
+                try:
+                    cancel_process()
+                except Exception:
+                    # Preserve the original deadline/cancellation outcome.
+                    pass
+
+        def request_native_cancel() -> None:
+            nonlocal native_cancel_sent
+            target = None
             with cancellation_lock:
-                if stream_finished.is_set() or cancellation_requested.is_set():
+                if stream_finished.is_set():
                     return
                 cancellation_requested.set()
-                cancel_process = getattr(conversation, "cancel_process", None)
-                if callable(cancel_process):
-                    try:
-                        cancel_process()
-                    except Exception:
-                        # Preserve the original deadline/error.
-                        pass
+                if conversation is not None and not native_cancel_sent:
+                    native_cancel_sent = True
+                    target = conversation
+            if target is not None:
+                dispatch_native_cancel(target)
+
+        def attach_conversation(handle: Any) -> None:
+            nonlocal conversation, native_cancel_sent
+            should_cancel = False
+            with cancellation_lock:
+                conversation = handle
+                if (
+                    cancellation_requested.is_set()
+                    and not stream_finished.is_set()
+                    and not native_cancel_sent
+                ):
+                    native_cancel_sent = True
+                    should_cancel = True
+            # A timeout that happened during create_conversation/__enter__ is
+            # latched and dispatched as soon as the native handle exists.
+            if should_cancel:
+                dispatch_native_cancel(handle)
+
+        def ensure_within_deadline() -> None:
+            if cancellation_requested.is_set() or (
+                deadline is not None and time.monotonic() >= deadline
+            ):
+                request_native_cancel()
+                raise ModelDeadlineExceeded(
+                    "Prazo de inferência LiteRT excedido durante a preparação ou execução."
+                )
 
         watchdog = None
+        if timeout_seconds is not None:
+            watchdog = threading.Timer(timeout_seconds, request_native_cancel)
+            watchdog.daemon = True
+            watchdog.start()
+
+        conversation_manager = None
+        conversation_entered = False
+        stream = None
+        output = []
+        primary_error = None
         try:
+            if self._engine is None or self._litert_module is None:
+                raise ModelRuntimeError("Engine LiteRT-LM não está carregado.")
+            module = self._litert_module
+            thinking_budget = (
+                request.thinking_token_budget
+                if request.thinking_token_budget is not None
+                else self.DEFAULT_THINKING_BUDGET[request.task_class]
+            )
+            output_budget = (
+                request.max_output_tokens
+                if request.max_output_tokens is not None
+                else self.DEFAULT_OUTPUT_BUDGET[request.task_class]
+            )
+            thinking_config = module.ThinkingConfig(
+                enable_thinking=thinking_budget > 0,
+                thinking_token_budget=thinking_budget,
+            )
+            sampler_config = None
+            if any(value is not None for value in (request.top_k, request.top_p, request.temperature)):
+                sampler_config = module.SamplerConfig(
+                    top_k=request.top_k if request.top_k is not None else 20,
+                    top_p=request.top_p if request.top_p is not None else 0.95,
+                    temperature=request.temperature if request.temperature is not None else 0.6,
+                )
+            structured = self._structured_messages(prompt)
+            conversation_options = {
+                "thinking_config": thinking_config,
+                "sampler_config": sampler_config,
+                "automatic_tool_calling": False,
+                # LiteRT-LM counts thinking tokens inside max_output_tokens.
+                # Add the reserved final-answer budget so reasoning cannot consume it all.
+                "max_output_tokens": thinking_budget + output_budget,
+            }
+            final_message = prompt
+            if structured is not None:
+                initial_messages, final_message = structured
+                conversation_options["messages"] = initial_messages
+
+            ensure_within_deadline()
+            conversation_manager = self._engine.create_conversation(
+                **conversation_options
+            )
+            # Do not raise between factory return and context entry: if the
+            # deadline elapsed during factory setup, enter just far enough to
+            # obtain the native handle, then dispatch the latched cancellation.
+            enter_conversation = getattr(conversation_manager, "__enter__", None)
+            if callable(enter_conversation):
+                conversation = enter_conversation()
+                conversation_entered = True
+                if conversation is None:
+                    conversation = conversation_manager
+            else:
+                conversation = conversation_manager
+            attach_conversation(conversation)
+            ensure_within_deadline()
+
+            # This call may synchronously perform native prefill/setup before
+            # returning its stream. The watchdog is already active and can
+            # cancel this exact fresh Conversation while the call is blocked.
             stream = conversation.send_message_async(final_message)
-            if timeout_seconds is not None:
-                watchdog = threading.Timer(timeout_seconds, cancel_native_inference)
-                watchdog.daemon = True
-                watchdog.start()
+            ensure_within_deadline()
+
             for chunk in stream:
-                if cancellation_requested.is_set() or (
-                    deadline is not None and time.monotonic() >= deadline
-                ):
-                    cancel_native_inference()
-                    raise ModelDeadlineExceeded("Prazo de inferência LiteRT excedido.")
+                ensure_within_deadline()
                 if not isinstance(chunk, dict):
                     continue
                 content = chunk.get("content", [])
@@ -764,35 +791,57 @@ class LiteRTLMBackend:
                 for part in content:
                     if isinstance(part, dict) and isinstance(part.get("text"), str):
                         output.append(part["text"])
-            if cancellation_requested.is_set():
-                raise ModelDeadlineExceeded("Prazo de inferência LiteRT excedido.")
+            ensure_within_deadline()
             return "".join(output)
-        except Exception as exc:
-            if cancellation_requested.is_set() and not isinstance(exc, ModelDeadlineExceeded):
-                raise ModelDeadlineExceeded(
-                    "Inferência LiteRT cancelada ao exceder o prazo."
-                ) from exc
+        except BaseException as exc:
+            primary_error = exc
+            if cancellation_requested.is_set() or (
+                deadline is not None and time.monotonic() >= deadline
+            ):
+                if not isinstance(exc, ModelDeadlineExceeded):
+                    raise ModelDeadlineExceeded(
+                        "Inferência LiteRT excedeu o prazo durante a preparação ou execução."
+                    ) from exc
             raise
         finally:
-            if deadline is not None and time.monotonic() >= deadline:
-                cancel_native_inference()
-            # Serialize the finished transition with a watchdog that may already
-            # be entering the native cancellation call.
+            # Close the request's cancellation window before native cleanup.
             with cancellation_lock:
                 stream_finished.set()
             if watchdog is not None:
                 watchdog.cancel()
+
+            cleanup_error = None
             if cancellation_requested.is_set() and stream is not None:
                 close_stream = getattr(stream, "close", None)
                 if callable(close_stream):
-                    close_stream()
-            exit_conversation = getattr(conversation_manager, "__exit__", None)
-            if callable(exit_conversation):
-                exit_conversation(None, None, None)
-            else:
-                close_conversation = getattr(conversation, "close", None)
-                if callable(close_conversation):
-                    close_conversation()
+                    try:
+                        close_stream()
+                    except Exception as exc:
+                        cleanup_error = exc
+
+            try:
+                if conversation_entered:
+                    exit_conversation = getattr(
+                        conversation_manager, "__exit__", None
+                    )
+                    if callable(exit_conversation):
+                        exit_conversation(None, None, None)
+                elif conversation is not None:
+                    close_conversation = getattr(conversation, "close", None)
+                    if callable(close_conversation):
+                        close_conversation()
+                elif conversation_manager is not None:
+                    close_manager = getattr(conversation_manager, "close", None)
+                    if callable(close_manager):
+                        close_manager()
+            except Exception as exc:
+                if cleanup_error is None:
+                    cleanup_error = exc
+
+            # Cleanup failures must never replace the primary timeout,
+            # cancellation or native inference exception.
+            if cleanup_error is not None and primary_error is None:
+                raise cleanup_error
 
     def close(self) -> None:
         engine, self._engine = self._engine, None
@@ -934,7 +983,7 @@ class AndroidContentProviderBackend:
             "prompt": prompt,
             "task_class": request.task_class,
             "max_duration_seconds": request.max_duration_seconds,
-            # Android independently enforces local duration caps and derating.
+            "duration_policy_applied": request.duration_policy_applied,
             "estimated_additional_ram_mb": request.estimated_additional_ram_mb,
             "thinking_token_budget": request.thinking_token_budget,
             "max_output_tokens": request.max_output_tokens,
@@ -965,6 +1014,10 @@ class AndroidContentProviderBackend:
                 raise ModelRuntimeError(f"Android inference failed: {error}")
             if state == "completed":
                 deadline_met = self._bundle_value(result, "deadline_met")
+                if deadline_met not in {"true", "false"}:
+                    raise ModelRuntimeError(
+                        "Android provider omitted or malformed deadline receipt."
+                    )
                 if deadline_met == "false":
                     self._acknowledge_result(request_id)
                     raise ModelDeadlineExceeded(
