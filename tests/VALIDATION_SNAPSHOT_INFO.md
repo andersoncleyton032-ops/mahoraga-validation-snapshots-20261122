@@ -119,6 +119,18 @@ Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahora
 
 The snapshot now includes `tests/test_store.py` from the current private branch. A new barrier-synchronized 8-thread test concurrently initializes the same SQLite schema and writes eight independent memories, then checks schema migration versions 1–5 and all writes. This is a targeted regression for startup races across KnowledgeStore instances; it does not claim cross-process validation.
 
+## Latest confirmed evidence — complete snapshot after KnowledgeStore concurrency test (30/11/2026)
+
+- Full included Python regression: **676 passed** on Python 3.12.16 and **676 passed** on Python 3.14.10 (run #46339021651). The run was executed after adding `tests/test_store.py` and enabling full-regression runs on `snapshot/**` pushes.
+- The JUnit XML from the preceding identical source/test commit #46338914270 was downloaded and inspected: 676 testcases, zero failures/errors/skips. It includes one `test_knowledge_store_concurrent_initialization_is_idempotent`, 73 `test_resource_arbiter` cases, six `test_android_workmanager_wake` cases and 20 `test_visual_document_lab` cases; zero `test_visual_document_lab_integration` cases.
+- The concurrent KnowledgeStore test starts eight threads behind a barrier, initializes one shared SQLite schema and writes eight independent memory entries; it asserts migration versions 1–5 and all writes. It passed in the focused suite on Python 3.12/3.14 (run #46338908778, 631 passed plus 287 visual cases per runtime) and in the full regression run (676 per runtime).
+- VisualDocumentLab: 287 passed in the 10-file curated slice per runtime. This includes relative database path resolution under explicit `--root` and canonical database alias refusal; it is not the full 13-file private visual profile.
+- Android Capability Lab 24/24 JUnit and Shizuku Probe 8/8 JUnit with successful builds and manifest policy passed; Android Runtime 38/38 JUnit plus 26 Python contracts and BUILD SUCCESSFUL (runs #46338138528/#46338138481). JUnit artifacts were downloaded and parsed; zero failures/errors/skips.
+- ResourceArbiter same-process shared-pool tests and WorkManager Python wake adapter contracts are included and passed. The former does not establish cross-process coordination; the latter does not establish actual Android broadcasts or WorkManager scheduling.
+- Private full-core remains NOT EXECUTED: private Actions still fail before steps (`runner_id=0`, `steps=[]`). Private collection count remains UNKNOWN; five VisualDocumentLab/IntegratedCore integration tests and all real-device validation remain excluded.
+
+Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46339021651), [focused visual and Android Capability Lab](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46338908778), [Android Runtime](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46338138481).
+
 ## Explicit validation boundary
 
 The historical 86-test inventory is obsolete and must not be reported as the current collection count. The 568 count is the actual executed count for this curated snapshot only. The full private collection count remains UNKNOWN. The complete private visual profile (13 files), five current tests in `tests/test_visual_document_lab_integration.py`, full-core evaluators and Realme/device validation were not run here.
