@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `fb35d7832b35cff77bd87e742bac4ac5cbf9be3c`
+Private source HEAD represented by this validation snapshot: `e6f3df5508e5ece05dc5013073144f41f96fc9ec`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -88,6 +88,10 @@ Private branch `fix/visual-executor-connectome-347-20261129` is currently at `9e
 ## VisualDocumentLab headless path hardening — 30/11/2026
 
 The private branch now resolves relative `--database` paths beneath the explicit `--root` and rejects relative aliases of the canonical KnowledgeStore before opening it. Two regression tests were added to `tests/test_visual_document_lab.py`. The exact source/test blobs are included in this snapshot update and the focused visual slice reruns them.
+
+## ResourceArbiter process-scope hardening — 30/11/2026
+
+The private branch now allows multiple `IntegratedCore` instances in the same Python process to share one reservation pool when they use the same canonical project-root coordination key. Reservations, lock and HMAC secret are shared; distinct scopes remain isolated. Cross-process coordination is explicitly not implemented. The exact `agent/resource_arbiter.py` and `tests/test_resource_arbiter.py` blobs are included in this snapshot update and are exercised by the full included Python regression suite.
 
 ## Explicit validation boundary
 
