@@ -28,4 +28,6 @@ android {
 dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
     testImplementation("junit:junit:4.13.2")
+    // Android framework stubs throw from org.json in local JVM tests; use the real JSON implementation.
+    testImplementation("org.json:json:20240303")
 }

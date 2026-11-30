@@ -9,6 +9,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = (
     REPOSITORY_ROOT / ".github" / "workflows" / "physics-tests.yml",
     REPOSITORY_ROOT / ".github" / "workflows" / "core-regression.yml",
+    REPOSITORY_ROOT / ".github" / "workflows" / "android-runtime-tests.yml",
 )
 ACTIVE_STACKED_BASES = (
     "feat/visual-document-model-20261125-rebased",
