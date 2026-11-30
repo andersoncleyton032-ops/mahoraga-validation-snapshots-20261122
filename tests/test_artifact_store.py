@@ -114,6 +114,26 @@ def test_artifact_store_does_not_follow_blob_symlinks(tmp_path):
         store.get_png(stored.asset.descriptor.asset_id)
 
 
+@pytest.mark.parametrize("entry_kind", ["blob", "descriptor"])
+def test_artifact_store_rejects_hard_linked_entries(tmp_path, entry_kind):
+    store = ArtifactStore(tmp_path / "artifacts")
+    stored = store.put_png(
+        make_png(), source_kind="generated", source_ref="artifact://hardlink-test"
+    )
+    asset_id = stored.asset.descriptor.asset_id
+    if entry_kind == "blob":
+        protected = store._blob_path(
+            store.root, stored.asset.descriptor.content_sha256
+        )
+    else:
+        protected = store._descriptor_path(asset_id)
+    external = tmp_path / "external-entry"
+    os.link(protected, external)
+
+    with pytest.raises(ArtifactStoreError, match="hard links|hard-linked"):
+        store.get_png(asset_id)
+
+
 def test_artifact_store_rejects_symlink_root(tmp_path):
     real_root = tmp_path / "real-artifacts"
     real_root.mkdir(mode=0o700)
