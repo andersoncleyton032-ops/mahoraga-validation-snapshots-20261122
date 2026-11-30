@@ -843,6 +843,14 @@ class LiteRTLMBackend:
 
             # Cleanup failures must never replace the primary timeout,
             # cancellation or native inference exception.
+            if primary_error is None and deadline is not None and time.monotonic() >= deadline:
+                if cleanup_error is not None:
+                    raise ModelDeadlineExceeded(
+                        "Prazo de inferência LiteRT excedido durante cleanup."
+                    ) from cleanup_error
+                raise ModelDeadlineExceeded(
+                    "Prazo de inferência LiteRT excedido durante cleanup."
+                )
             if cleanup_error is not None and primary_error is None:
                 raise cleanup_error
 
