@@ -199,3 +199,16 @@ def test_background_execution_is_disabled_below_authenticated_wake_api_floor():
     assert "WorkPolicy.supportsAuthenticatedWake(Build.VERSION.SDK_INT)" in worker
     assert '"authenticated_wake_requires_api34"' in worker
     assert "WorkPolicy.supportsAuthenticatedWake(Build.VERSION.SDK_INT)" in bridge
+
+def test_main_activity_has_one_resume_hook_for_sensor_and_work_state():
+    source = (ROOT / "android-runtime/app/src/main/java/com/mahoraga/runtime/MainActivity.java").read_text(
+        encoding="utf-8"
+    )
+
+    assert source.count("protected void onResume()") == 1
+    resume = source.split("protected void onResume()", 1)[1].split(
+        "protected void onPause()", 1
+    )[0]
+    assert "activityResumed = true;" in resume
+    assert "refreshWorkStatus();" in resume
+    assert "refreshSensorStatus();" in resume
