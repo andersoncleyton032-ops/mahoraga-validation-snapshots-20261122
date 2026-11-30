@@ -46,6 +46,7 @@ class InferenceDeadlineRunnerTest {
     @Test
     fun deadlineIncludesSynchronousMessageSetup() = runBlocking {
         val conversation = FakeConversation()
+        var sendStarted = false
         try {
             runConversationWithinDeadline(
                 timeoutMillis = 20,
@@ -53,6 +54,7 @@ class InferenceDeadlineRunnerTest {
                 onCreated = {},
                 isCancellationRequested = { false },
                 send = {
+                    sendStarted = true
                     Thread.sleep(80)
                 },
                 cancel = { it.cancelled.set(true) },
@@ -63,6 +65,7 @@ class InferenceDeadlineRunnerTest {
         } catch (_: TimeoutCancellationException) {
             // Expected.
         }
+        assertTrue(sendStarted)
         assertTrue(conversation.cancelled.get())
         assertTrue(conversation.closed.get())
     }
@@ -70,13 +73,14 @@ class InferenceDeadlineRunnerTest {
     @Test
     fun deadlineIncludesSynchronousConversationCleanup() = runBlocking {
         val conversation = FakeConversation()
+        var sendCompleted = false
         try {
             runConversationWithinDeadline(
                 timeoutMillis = 20,
                 createConversation = { conversation },
                 onCreated = {},
                 isCancellationRequested = { false },
-                send = { Unit },
+                send = { sendCompleted = true },
                 cancel = { it.cancelled.set(true) },
                 onClosing = {},
                 close = {
@@ -88,6 +92,7 @@ class InferenceDeadlineRunnerTest {
         } catch (_: TimeoutCancellationException) {
             // The close call is not interruptible; overrun is reported afterward.
         }
+        assertTrue(sendCompleted)
         assertFalse(conversation.cancelled.get())
         assertTrue(conversation.closed.get())
     }

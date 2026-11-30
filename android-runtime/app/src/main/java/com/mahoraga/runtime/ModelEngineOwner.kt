@@ -344,7 +344,7 @@ class ModelEngineOwner(context: Context) {
             val elapsed = (System.nanoTime() - started) / 1_000_000_000.0
             val cancelled = cancellationRegistry.finish(requestId) || cancellationObserved
             InferenceOutcome(
-                text = if (cancelled) "" else response.toString(),
+                text = if (cancelled) "" else responseText.toString(),
                 elapsedSeconds = elapsed,
                 deadlineMet = deadlineMet && elapsed <= budgetSeconds,
                 taskClass = taskClass,
