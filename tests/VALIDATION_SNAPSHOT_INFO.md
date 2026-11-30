@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `95f3177fa6230345e008f61faf57a029796bdbda`
+Private source HEAD represented by this validation snapshot: `2c161ab58f8054a8327032f9a30f57e9e1f6a2e1`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -100,6 +100,20 @@ The first execution of the newly included `tests/test_resource_arbiter.py` expos
 ## Android WorkManager Python wake contract — 30/11/2026
 
 The snapshot now also includes the exact Python `AndroidWorkManagerWakeAdapter`, its contract tests, and the one-shot worker descriptor script. These tests cover fixed explicit broadcast arguments, exact ordered-receiver acknowledgement, delay bounds, command failure, deterministic 15-minute poll identity and per-invocation worker IDs. They do not execute an Android broadcast or prove WorkManager scheduling on a device.
+
+## Latest confirmed evidence — snapshot commit `df22bc4397114cf6a480f6a37b52a603f490e4a6` (30/11/2026)
+
+- Full included Python regression: 643 passed on Python 3.12.16 and 643 passed on Python 3.14.10 (run #46337838977).
+- Focused ValidationRunner groups: successful; 598 passed in the other included focused tests and 287 passed in the 10-file visual component slice, per Python 3.12.16 and 3.14.10 (run #46337834856).
+- VisualDocumentLab path tests include relative `--database` resolution under explicit `--root` and rejection of a relative alias to the canonical KnowledgeStore. The visual slice passed after these two tests were added.
+- ResourceArbiter process-local sharing tests passed in the included Python suite. This validates the in-process pool only; `IntegratedCore` wiring and cross-process coordination are not included/validated by the public mirror.
+- Android Capability Lab: BUILD SUCCESSFUL, JUnit 24/24, manifest policy passed. Shizuku Probe: BUILD SUCCESSFUL, JUnit 8/8, manifest policy passed (run #46337834856).
+- Android Runtime: BUILD SUCCESSFUL, JUnit 38/38, 26 Python contract tests passed (run #46337838904). The JUnit artifact was downloaded and parsed; seven suites total 38 tests, zero failures/errors/skips.
+- Python `AndroidWorkManagerWakeAdapter` and the one-shot worker descriptor contract are present in the snapshot and included in the full regression run. This validates command construction and receipt parsing, not an actual Android broadcast or WorkManager schedule.
+- The public snapshot is curated. It excludes the private IntegratedCore end-to-end graph, all five tests in `tests/test_visual_document_lab_integration.py`, the full private evaluator tree, and physical-device execution.
+- Private Actions runs #46335889276/#46335889247/#46335889242 still failed before steps (`runner_id=0`, empty steps). Private pytest collection remains UNKNOWN.
+
+Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337838977), [focused visual and Capability Lab](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337834856), [Android Runtime](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337838904).
 
 ## Explicit validation boundary
 
