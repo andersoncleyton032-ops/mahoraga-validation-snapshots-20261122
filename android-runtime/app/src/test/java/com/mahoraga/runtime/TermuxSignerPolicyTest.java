@@ -31,9 +31,12 @@ public final class TermuxSignerPolicyTest {
         assertEquals("F-Droid", TermuxSignerPolicy.sourceForFingerprint(
                 TermuxSignerPolicy.FDROID_SHA256
         ));
-        assertEquals("GitHub release", TermuxSignerPolicy.sourceForFingerprint(
-                TermuxSignerPolicy.GITHUB_SHA256
+        assertNull(TermuxSignerPolicy.sourceForFingerprint(
+                TermuxSignerPolicy.GITHUB_TEST_SHA256
         ));
+        assertFalse(TermuxSignerPolicy.verifyFingerprint(
+                TermuxSignerPolicy.GITHUB_TEST_SHA256
+        ).trusted);
         assertEquals("Google Play", TermuxSignerPolicy.sourceForFingerprint(
                 TermuxSignerPolicy.GOOGLE_PLAY_SHA256
         ));

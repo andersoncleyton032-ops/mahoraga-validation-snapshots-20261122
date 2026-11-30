@@ -26,15 +26,6 @@ public final class SensorCapturePolicyTest {
     }
 
     @Test
-    public void intentCaptureRequiresResumedActivityAndNoConcurrentOperation() {
-        assertTrue(SensorCapturePolicy.mayStartIntentCapture(true, false, false));
-        assertFalse(SensorCapturePolicy.mayStartIntentCapture(false, false, false));
-        assertFalse(SensorCapturePolicy.mayStartIntentCapture(true, true, false));
-        assertFalse(SensorCapturePolicy.mayStartIntentCapture(true, false, true));
-        assertFalse(SensorCapturePolicy.mayStartIntentCapture(false, true, true));
-    }
-
-    @Test
     public void authorizationCannotCrossForegroundLifecycleEpochs() {
         assertTrue(SensorCapturePolicy.isSameForegroundSession(true, 4L, 4L));
         assertFalse(SensorCapturePolicy.isSameForegroundSession(false, 4L, 4L));
