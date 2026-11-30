@@ -626,3 +626,39 @@ def test_knowledge_store_concurrent_initialization_is_idempotent(tmp_path):
     assert versions == [1, 2, 3, 4, 5]
     assert memory_count == worker_count
 
+
+
+def test_knowledge_store_wal_mode_retries_transient_busy(monkeypatch):
+    import sqlite3
+    import agent.store as store_module
+
+    class BusyTwiceConnection:
+        attempts = 0
+
+        def execute(self, statement):
+            assert statement == "PRAGMA journal_mode=WAL"
+            self.attempts += 1
+            if self.attempts < 3:
+                raise sqlite3.OperationalError("database is locked")
+            return None
+
+    monkeypatch.setattr(store_module.time, "sleep", lambda _seconds: None)
+    connection = BusyTwiceConnection()
+    store_module.KnowledgeStore._enable_wal(connection)
+    assert connection.attempts == 3
+
+
+def test_knowledge_store_wal_mode_propagates_non_busy_errors():
+    import sqlite3
+    from agent.store import KnowledgeStore
+
+    class BrokenConnection:
+        def execute(self, _statement):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    try:
+        KnowledgeStore._enable_wal(BrokenConnection())
+    except sqlite3.OperationalError as exc:
+        assert "disk I/O error" in str(exc)
+    else:
+        raise AssertionError("Non-busy SQLite errors must not be retried or suppressed")

@@ -9,10 +9,28 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from contextlib import contextmanager
+from threading import Lock
+from weakref import WeakValueDictionary
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+
+_INITIALIZATION_LOCK_GUARD = Lock()
+_INITIALIZATION_LOCKS: WeakValueDictionary[str, Any] = WeakValueDictionary()
+
+
+def _initialization_lock(path: Path) -> Any:
+    """Share one initialization lock per canonical database path in this process."""
+    key = str(path.resolve())
+    with _INITIALIZATION_LOCK_GUARD:
+        lock = _INITIALIZATION_LOCKS.get(key)
+        if lock is None:
+            lock = Lock()
+            _INITIALIZATION_LOCKS[key] = lock
+        return lock
 
 
 def utc_now() -> str:
@@ -67,7 +85,8 @@ class KnowledgeStore:
         root = Path(__file__).resolve().parent.parent
         self.db_path = Path(db_path).expanduser() if db_path else root / "memory" / "mahoraga.sqlite3"
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._initialize()
+        with _initialization_lock(self.db_path):
+            self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(str(self.db_path), timeout=15.0)
@@ -98,10 +117,39 @@ class KnowledgeStore:
         finally:
             connection.close()
 
+
+    @staticmethod
+    def _enable_wal(connection: sqlite3.Connection) -> None:
+        """Enable WAL, retrying transient cross-process SQLite busy/locked errors."""
+        deadline = time.monotonic() + 5.0
+        delay = 0.01
+        busy_codes = {
+            getattr(sqlite3, "SQLITE_BUSY", 5),
+            getattr(sqlite3, "SQLITE_LOCKED", 6),
+        }
+        while True:
+            try:
+                connection.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                error_code = getattr(exc, "sqlite_errorcode", None)
+                base_code = error_code & 0xFF if isinstance(error_code, int) else None
+                message = str(exc).casefold()
+                is_busy = (
+                    base_code in busy_codes
+                    or "database is locked" in message
+                    or "database is busy" in message
+                )
+                remaining = deadline - time.monotonic()
+                if not is_busy or remaining <= 0:
+                    raise
+                time.sleep(min(delay, remaining))
+                delay = min(delay * 2, 0.25)
+
     def _initialize(self) -> None:
         connection = self._connect()
         try:
-            connection.execute("PRAGMA journal_mode=WAL")
+            self._enable_wal(connection)
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS metadata (
                     key TEXT PRIMARY KEY,
