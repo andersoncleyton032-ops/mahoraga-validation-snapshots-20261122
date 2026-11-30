@@ -996,7 +996,6 @@ class AndroidContentProviderBackend:
             "prompt": prompt,
             "task_class": request.task_class,
             "max_duration_seconds": request.max_duration_seconds,
-            "duration_policy_applied": request.duration_policy_applied,
             "estimated_additional_ram_mb": request.estimated_additional_ram_mb,
             "thinking_token_budget": request.thinking_token_budget,
             "max_output_tokens": request.max_output_tokens,

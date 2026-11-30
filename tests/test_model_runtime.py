@@ -974,6 +974,8 @@ def test_android_provider_payload_preserves_sampling_parameters():
     assert captured["top_k"] == 24
     assert captured["top_p"] == 0.88
     assert captured["temperature"] == 0.25
+    # Planner metadata is internal; Android enforces its own duration policy.
+    assert "duration_policy_applied" not in captured
 
 
 
