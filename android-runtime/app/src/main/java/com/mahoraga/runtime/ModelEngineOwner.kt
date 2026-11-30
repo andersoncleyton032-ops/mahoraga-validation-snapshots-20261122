@@ -24,10 +24,10 @@ import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 
 /**
  * Application-scoped LiteRT-LM owner.
@@ -83,6 +83,16 @@ class ModelEngineOwner(context: Context) {
         putLong("available_ram_mb", availableRamMb())
         putInt("thermal_status", thermalStatus())
         batteryPercent()?.let { putInt("battery_percent", it) }
+    }
+
+    private fun response(
+        state: String,
+        requestId: String? = null,
+        error: String? = null,
+    ): Bundle = Bundle().apply {
+        putString("status", state)
+        requestId?.let { putString("request_id", it) }
+        error?.let { putString("error", it) }
     }
 
     fun load(
@@ -257,68 +267,75 @@ class ModelEngineOwner(context: Context) {
             if (cancellationRegistry.isCancellationRequested(requestId)) {
                 throw RequestCancellationException()
             }
-            val activeConversation = activeEngine.createConversation(conversationConfig)
-            synchronized(inferenceAdmissionLock) {
-                conversation = activeConversation
-                activeRequestId = requestId
-            }
+            // One monotonic budget covers native Conversation creation, streaming and close.
             val started = System.nanoTime()
-            val response = StringBuilder()
+            val responseText = StringBuilder()
             var deadlineMet = true
             var resourceFailure: String? = null
             var cancellationObserved = false
             var chunks = 0
             try {
-                if (cancellationRegistry.isCancellationRequested(requestId)) {
-                    activeConversation.cancelProcess()
-                    throw RequestCancellationException()
-                }
                 runBlocking {
-                    withTimeout((budgetSeconds * 1000.0).toLong().coerceAtLeast(1L)) {
-                        activeConversation.sendMessageAsync(parsedPrompt.finalUserMessage).collect { message ->
-                            if (cancellationRegistry.isCancellationRequested(requestId)) {
-                                throw RequestCancellationException()
+                    runConversationWithinDeadline(
+                        timeoutMillis = (budgetSeconds * 1000.0).toLong().coerceAtLeast(1L),
+                        createConversation = {
+                            activeEngine.createConversation(conversationConfig)
+                        },
+                        onCreated = { created ->
+                            synchronized(inferenceAdmissionLock) {
+                                conversation = created
+                                activeRequestId = requestId
                             }
-                            response.append(message.toString())
-                            chunks += 1
-                            if (memoryPressureRequested.get()) {
-                                throw ResourceLimitCancellationException("android_memory_pressure")
-                            }
-                            if (chunks % 8 == 0) {
-                                val liveAdmission = evaluateInference(
-                                    taskClass, estimatedAdditionalRamMb, allowBackground
-                                )
-                                if (!liveAdmission.first) {
-                                    throw ResourceLimitCancellationException(liveAdmission.second)
+                        },
+                        isCancellationRequested = {
+                            cancellationRegistry.isCancellationRequested(requestId)
+                        },
+                        send = { created ->
+                            created.sendMessageAsync(parsedPrompt.finalUserMessage).collect { message ->
+                                if (cancellationRegistry.isCancellationRequested(requestId)) {
+                                    throw RequestCancellationException()
+                                }
+                                responseText.append(message.toString())
+                                chunks += 1
+                                if (memoryPressureRequested.get()) {
+                                    throw ResourceLimitCancellationException("android_memory_pressure")
+                                }
+                                if (chunks % 8 == 0) {
+                                    val liveAdmission = evaluateInference(
+                                        taskClass, estimatedAdditionalRamMb, allowBackground
+                                    )
+                                    if (!liveAdmission.first) {
+                                        throw ResourceLimitCancellationException(liveAdmission.second)
+                                    }
                                 }
                             }
-                        }
-                    }
+                        },
+                        cancel = { created -> created.cancelProcess() },
+                        onClosing = { created ->
+                            synchronized(inferenceAdmissionLock) {
+                                if (activeRequestId == requestId && conversation === created) {
+                                    activeRequestId = null
+                                    conversation = null
+                                }
+                            }
+                        },
+                        close = { created -> created.close() },
+                    )
                 }
             } catch (failure: ResourceLimitCancellationException) {
                 if (cancellationRegistry.isCancellationRequested(requestId)) {
                     cancellationObserved = true
                 } else {
-                    activeConversation.cancelProcess()
                     resourceFailure = failure.reason
                 }
             } catch (_: TimeoutCancellationException) {
                 deadlineMet = false
-                activeConversation.cancelProcess()
             } catch (failure: Throwable) {
                 if (cancellationRegistry.isCancellationRequested(requestId)) {
                     cancellationObserved = true
                 } else {
                     throw failure
                 }
-            } finally {
-                synchronized(inferenceAdmissionLock) {
-                    if (activeRequestId == requestId) {
-                        activeRequestId = null
-                        conversation = null
-                    }
-                }
-                activeConversation.close()
             }
             if (resourceFailure != null) {
                 unloadOwned()
@@ -476,16 +493,6 @@ class ModelEngineOwner(context: Context) {
             status == BatteryManager.BATTERY_STATUS_FULL
     }
 
-    private fun response(
-        state: String,
-        requestId: String? = null,
-        error: String? = null,
-    ) = Bundle().apply {
-        putString("status", state)
-        requestId?.let { putString("request_id", it) }
-        error?.let { putString("error", it) }
-    }
-
     fun pollInference(requestId: String): Bundle {
         pruneExpiredRequests()
         resultRetention.get(requestId)?.let { return it.toBundle(requestId) }
@@ -616,7 +623,7 @@ class ModelEngineOwner(context: Context) {
         "unloaded"
     }
 
-    private class RequestCancellationException : RuntimeException()
+    private class RequestCancellationException : CancellationException()
 
     private class ResourceLimitCancellationException(val reason: String) : RuntimeException()
 
