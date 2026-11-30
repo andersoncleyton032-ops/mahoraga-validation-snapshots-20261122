@@ -435,7 +435,7 @@ def test_render_artifact_verifier_rejects_duplicate_json_keys(tmp_path):
     )
     image_digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
     manifest_digest = hashlib.sha256(duplicate_manifest).hexdigest()
-    manifest_path = image_path.parent / (
+    manifest_path = engine.artifact_root / (
         f"image-{image_digest[:24]}-{manifest_digest[:16]}.manifest.json"
     )
     manifest_path.write_bytes(duplicate_manifest)
