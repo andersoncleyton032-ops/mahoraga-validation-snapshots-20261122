@@ -38,6 +38,7 @@ VISUAL_TEST_FILES = (
     "tests/test_bonsai_image_contract.py",
     "tests/test_image_asset.py",
     "tests/test_image_asset_verifier.py",
+    "tests/test_artifact_store.py",
     "tests/test_image_task.py",
     "tests/test_visual_backend_selector.py",
     "tests/test_visual_creation.py",
@@ -409,7 +410,13 @@ def _drain_pipe(stream, tail: _BoundedByteTail) -> None:
     """Continuously drain a child pipe while retaining only a bounded tail."""
     try:
         while True:
-            chunk = stream.read(8192)
+            try:
+                chunk = stream.read(8192)
+            except (OSError, ValueError):
+                # Process-group cleanup may close a pipe from the parent thread
+                # while this reader is blocked. Preserve the captured tail and
+                # stop cleanly instead of leaking an unhandled reader exception.
+                break
             if not chunk:
                 break
             tail.append(chunk)
