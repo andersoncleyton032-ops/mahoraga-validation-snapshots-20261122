@@ -350,6 +350,10 @@ class ImageGenerationEngine:
             "image_sha256": verified["image_sha256"],
             "manifest_sha256": verified["manifest_sha256"],
             "image_asset_descriptor": verified["image_asset_descriptor"],
+            "width": verified["width"],
+            "height": verified["height"],
+            "png_bytes": verified["png_bytes"],
+            "manifest": verified["manifest"],
             "png_validation": {
                 "width": verified["width"],
                 "height": verified["height"],
@@ -377,7 +381,8 @@ class ImageGenerationEngine:
         expected_visual_provenance: Any = None,
     ) -> dict[str, Any]:
         """Re-verify a content-addressed PNG and its lineage manifest."""
-        from .artifact_store import ArtifactStoreError
+        from .artifact_store import ArtifactStore, ArtifactStoreError
+        from .image_asset import ImageAssetDescriptor
         from .image_asset_verifier import ImageAssetVerificationError, ImageAssetVerifier
 
         root = self.artifact_root
@@ -532,21 +537,59 @@ class ImageGenerationEngine:
             "license_authenticated", "provenance_authenticated",
         }
         verified_input_ids = set()
+        input_assets_reverified = True
         for item in inputs:
             if not isinstance(item, dict) or set(item) != input_fields:
                 raise ImageGenerationError("Descriptor de asset de entrada inválido.")
             input_id = item.get("asset_id")
             if (
                 not isinstance(input_id, str)
+                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", input_id) is None
                 or input_id in verified_input_ids
+                or not isinstance(item.get("source_kind"), str)
+                or item["source_kind"] not in ImageAssetDescriptor.SOURCE_KINDS
+                or item.get("mime_type") != "image/png"
+                or isinstance(item.get("byte_size"), bool)
+                or not isinstance(item.get("byte_size"), int)
+                or not 1 <= item["byte_size"] <= ImageAssetDescriptor.MAX_SOURCE_BYTES
+                or not valid_digest(item.get("sha256"))
+                or any(
+                    isinstance(item.get(field), bool)
+                    or not isinstance(item.get(field), int)
+                    or not 1 <= item[field] <= ImageAssetDescriptor.MAX_DIMENSION
+                    for field in ("width", "height")
+                )
+                or item["width"] * item["height"] > ImageAssetDescriptor.MAX_PIXELS
+                or isinstance(item.get("channels"), bool)
+                or not isinstance(item.get("channels"), int)
+                or item["channels"] not in (3, 4)
+                or not isinstance(item.get("color_space"), str)
+                or item["color_space"] not in {"srgb", "linear"}
+                or item.get("alpha_mode") != ("straight" if item["channels"] == 4 else "opaque")
+                or not isinstance(item.get("license_status_declared"), str)
+                or item["license_status_declared"] not in ImageAssetDescriptor.LICENSE_STATUSES
                 or item.get("verification_status") != "verified"
+                or not isinstance(item.get("verification_scope"), list)
+                or len(item["verification_scope"]) > 16
+                or any(
+                    not isinstance(scope, str) or not scope or len(scope) > 128
+                    for scope in item["verification_scope"]
+                )
                 or item.get("license_authenticated") is not False
                 or item.get("provenance_authenticated") is not False
-                or not isinstance(item.get("verification_scope"), list)
-                or any(not isinstance(scope, str) for scope in item["verification_scope"])
-                or item.get("color_space") not in {"srgb", "linear"}
             ):
                 raise ImageGenerationError("Metadados de entrada inválidos.")
+
+            verified_input_ids.add(input_id)
+            # Inputs from a verified external catalog are consumed as decoded
+            # buffers and are not persisted by ImageTextureCatalog. Revalidate
+            # current bytes only when the ID explicitly denotes an ArtifactStore
+            # asset; otherwise retain bounded generation-time evidence without
+            # claiming that the original source bytes are still available.
+            if ArtifactStore.ASSET_ID_PATTERN.fullmatch(input_id) is None:
+                input_assets_reverified = False
+                continue
+
             try:
                 input_stored = self.artifact_store.get_png(input_id)
                 decoded = ImageAssetVerifier.verify_and_decode_png(
@@ -555,7 +598,7 @@ class ImageGenerationEngine:
                     assumed_color_space=item["color_space"],
                 )
             except (ArtifactStoreError, ImageAssetVerificationError) as exc:
-                raise ImageGenerationError("Asset de textura não passou pela revalidação.") from exc
+                raise ImageGenerationError("Asset de textura do ArtifactStore não passou pela revalidação.") from exc
             input_descriptor = input_stored.asset.descriptor
             expected_input = {
                 "asset_id": input_descriptor.asset_id,
@@ -576,7 +619,7 @@ class ImageGenerationEngine:
             }
             if item != expected_input:
                 raise ImageGenerationError("Descriptor de entrada diverge do ArtifactStore.")
-            verified_input_ids.add(input_id)
+
         if verified_input_ids != set(render["texture_asset_ids"]):
             raise ImageGenerationError("Assets de entrada não correspondem às texturas do render.")
 
@@ -600,6 +643,13 @@ class ImageGenerationEngine:
             raise
         if hashlib.sha256(texture.pixels).hexdigest() != rgb_digest:
             raise ImageGenerationError("Digest RGB do manifesto diverge dos pixels armazenados.")
+        input_asset_verification_scope = (
+            "no_input_assets"
+            if not verified_input_ids
+            else "artifact_store_revalidated"
+            if input_assets_reverified
+            else "generation_time_only_metadata_recorded"
+        )
         return {
             "status": "verified",
             "asset_id": asset_id,
@@ -610,6 +660,7 @@ class ImageGenerationEngine:
             "image_asset_descriptor": descriptor.to_dict(),
             "width": descriptor.width,
             "height": descriptor.height,
+            "png_bytes": stored.content,
             "visual_signal": png_report["visual_signal"],
             "texture": texture,
             "manifest": manifest,
@@ -618,7 +669,8 @@ class ImageGenerationEngine:
                 "png_structure_and_crc_verified": True,
                 "manifest_schema_and_digest_verified": True,
                 "rgb_pixel_digest_verified": True,
-                "input_assets_reverified": True,
+                "input_assets_reverified": input_assets_reverified,
+                "input_asset_verification_scope": input_asset_verification_scope,
                 "scene_digest_matches_expected": expected_scene_sha256 is None or scene_digest == expected_scene_sha256,
                 "visual_signal_measurement_scope": "low_level_pixel_signal_only",
                 "visual_quality_assessed": False,
