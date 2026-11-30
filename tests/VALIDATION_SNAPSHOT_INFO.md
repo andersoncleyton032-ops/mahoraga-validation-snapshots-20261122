@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `19d7635008257e1cd696e61c7f1ee2b90aa43cd8`
+Private source HEAD represented by this validation snapshot: `95f3177fa6230345e008f61faf57a029796bdbda`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -96,6 +96,10 @@ The private branch now allows multiple `IntegratedCore` instances in the same Py
 ## ResourceArbiter test fixture correction — 30/11/2026
 
 The first execution of the newly included `tests/test_resource_arbiter.py` exposed two pre-existing test assumptions: aggregate RAM/runtime tests requested a second task while each session allowed only one concurrent task, so the earlier concurrency gate correctly fired first. The test helper now allows those two aggregate-budget scenarios to explicitly use `max_concurrent_tasks=2`; tests that verify the one-task limit retain the default of 1. The implementation was not weakened. The updated test blob is included in this snapshot rerun.
+
+## Android WorkManager Python wake contract — 30/11/2026
+
+The snapshot now also includes the exact Python `AndroidWorkManagerWakeAdapter`, its contract tests, and the one-shot worker descriptor script. These tests cover fixed explicit broadcast arguments, exact ordered-receiver acknowledgement, delay bounds, command failure, deterministic 15-minute poll identity and per-invocation worker IDs. They do not execute an Android broadcast or prove WorkManager scheduling on a device.
 
 ## Explicit validation boundary
 
