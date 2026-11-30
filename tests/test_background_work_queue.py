@@ -532,3 +532,59 @@ def test_scheduler_executes_internal_write_only_when_registered_scope_matches(tm
     assert result["status"] == "completed"
     assert orchestrator.calls[0][0][0]["id"] == "internal-write-match"
     assert orchestrator.calls[0][1]["work_mode"] == "background_idle"
+
+@pytest.mark.parametrize(
+    "invalid_kwargs",
+    [
+        {"nested": {1: "non-string-key"}},
+        {"nested": (1, 2)},
+    ],
+)
+def test_queue_rejects_non_json_nested_descriptor_values(tmp_path, invalid_kwargs):
+    queue, _ = make_queue(tmp_path)
+
+    with pytest.raises(BackgroundWorkQueueError):
+        queue.enqueue(descriptor("non-json", kwargs=invalid_kwargs))
+
+    assert queue.list_items() == []
+
+
+def test_queue_revalidates_persisted_descriptor_size_before_returning_items(tmp_path):
+    queue, store = make_queue(tmp_path)
+    queue.enqueue(descriptor("persisted-bound"))
+    entry = store.get_memory(queue.MEMORY_KEY)
+    original_get_memory = store.get_memory
+    persisted = {
+        **entry,
+        "value": {
+            **entry["value"],
+            "items": {
+                **entry["value"]["items"],
+                "persisted-bound": {
+                    **entry["value"]["items"]["persisted-bound"],
+                    "kwargs": {"blob": "x" * 9000},
+                },
+            },
+        },
+    }
+
+    def tampered_get_memory(key):
+        return persisted if key == queue.MEMORY_KEY else original_get_memory(key)
+
+    store.get_memory = tampered_get_memory
+    with pytest.raises(BackgroundWorkQueueError, match="8192 bytes"):
+        queue.list_items()
+
+
+def test_queue_finished_timestamp_uses_the_supplied_operation_time(tmp_path):
+    queue, store = make_queue(tmp_path)
+    started = datetime(2026, 11, 22, 22, 0, tzinfo=timezone.utc)
+    finished_at = started + timedelta(seconds=7)
+    queue.enqueue(descriptor("deterministic-finish"), now=started)
+    queue.claim_next("worker-finish", now=started)
+
+    queue.complete("deterministic-finish", "worker-finish", now=finished_at)
+
+    recent = store.get_memory(queue.MEMORY_KEY)["value"]["recently_finished"]
+    assert recent[-1]["finished_at"] == finished_at.isoformat(timespec="microseconds")
+    assert queue.list_items() == []

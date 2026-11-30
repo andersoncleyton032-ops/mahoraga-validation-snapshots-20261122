@@ -77,6 +77,35 @@ class PersistentBackgroundWorkQueue:
             raise BackgroundWorkQueueError(f"{name} fora do limite permitido.")
         return number
 
+    @classmethod
+    def _normalize_json_value(cls, value, *, depth: int = 0):
+        """Return a detached, strictly JSON-compatible value for durable replay."""
+        if depth > 12:
+            raise BackgroundWorkQueueError("Descritor excede a profundidade JSON permitida.")
+        if value is None or type(value) in (str, bool, int):
+            return value
+        if type(value) is float:
+            if not math.isfinite(value):
+                raise BackgroundWorkQueueError("Descritor contém número não finito.")
+            return value
+        if type(value) is list:
+            if len(value) > 256:
+                raise BackgroundWorkQueueError("Lista do descritor excede 256 itens.")
+            return [
+                cls._normalize_json_value(item, depth=depth + 1)
+                for item in value
+            ]
+        if type(value) is dict:
+            if len(value) > 256:
+                raise BackgroundWorkQueueError("Objeto do descritor excede 256 campos.")
+            normalized = {}
+            for key, item in value.items():
+                if type(key) is not str:
+                    raise BackgroundWorkQueueError("Chaves JSON do descritor precisam ser texto.")
+                normalized[key] = cls._normalize_json_value(item, depth=depth + 1)
+            return normalized
+        raise BackgroundWorkQueueError("Descritor contém tipo que não pertence ao JSON.")
+
     def _validate_descriptor(self, task: dict, now: datetime) -> dict[str, Any]:
         if not isinstance(task, dict):
             raise BackgroundWorkQueueError("task precisa ser um dicionário.")
@@ -101,6 +130,8 @@ class PersistentBackgroundWorkQueue:
         kwargs = task.get("kwargs", {})
         if not isinstance(args, list) or not isinstance(kwargs, dict):
             raise BackgroundWorkQueueError("args precisa ser lista e kwargs precisa ser objeto.")
+        args = self._normalize_json_value(args)
+        kwargs = self._normalize_json_value(kwargs)
         if task.get("checkpointable") is not True:
             raise BackgroundWorkQueueError("Trabalho de background precisa ser checkpointable.")
         writes_internal_state = task.get("writes_internal_state", False)
@@ -172,6 +203,16 @@ class PersistentBackgroundWorkQueue:
             raise BackgroundWorkQueueError("Estado persistido excede o limite de itens ativos.")
         if len(value["recently_finished"]) > self.MAX_RECENT_FINISHED:
             raise BackgroundWorkQueueError("Histórico recente da fila excede o limite.")
+        for finished in value["recently_finished"]:
+            if (
+                not isinstance(finished, dict)
+                or set(finished) != {"task_id", "status", "reason", "finished_at"}
+                or finished.get("status") not in {"completed", "failed"}
+            ):
+                raise BackgroundWorkQueueError("Registro finalizado persistido inválido.")
+            self._text(finished.get("task_id"), "task_id", 160)
+            self._text(finished.get("reason"), "reason", 240)
+            self._now(finished.get("finished_at"))
         for task_id, item in value["items"].items():
             if (
                 not isinstance(task_id, str)
@@ -201,7 +242,30 @@ class PersistentBackgroundWorkQueue:
                 or not item.get("capability", "").strip()
             ):
                 raise BackgroundWorkQueueError("Item persistido da fila inválido.")
-            self._now(item.get("created_at"))
+            allowed_item_fields = {
+                "task_id", "name", "capability", "args", "kwargs", "risk",
+                "estimated_runtime_seconds", "estimated_ram_mb", "checkpointable",
+                "writes_internal_state", "priority", "max_attempts", "created_at",
+                "status", "attempts", "worker_id", "lease_until", "last_error",
+            }
+            if set(item) - allowed_item_fields:
+                raise BackgroundWorkQueueError("Item persistido contém campos desconhecidos.")
+            created_at = self._now(item.get("created_at"))
+            if item.get("last_error") is not None and (
+                not isinstance(item.get("last_error"), str)
+                or len(item.get("last_error")) > 240
+            ):
+                raise BackgroundWorkQueueError("last_error persistido inválido.")
+            descriptor_fields = {
+                key: item[key]
+                for key in (
+                    "task_id", "name", "capability", "args", "kwargs", "risk",
+                    "estimated_runtime_seconds", "estimated_ram_mb", "checkpointable",
+                    "writes_internal_state", "priority", "max_attempts",
+                )
+                if key in item
+            }
+            self._validate_descriptor(descriptor_fields, created_at)
             if item["status"] == "claimed":
                 self._text(item.get("worker_id"), "worker_id", 80)
                 self._now(item.get("lease_until"))
@@ -334,13 +398,15 @@ class PersistentBackgroundWorkQueue:
             raise
         return {"status": "enqueued", "task_id": task_id, "item": dict(item), "revision": revision}
 
-    def _remember_finished(self, snapshot: dict, task_id: str, status: str, reason: str | None):
+    def _remember_finished(
+        self, snapshot: dict, task_id: str, status: str, reason: str | None, *, now=None
+    ):
         snapshot["items"].pop(task_id, None)
         snapshot["recently_finished"].append({
             "task_id": task_id,
             "status": status,
             "reason": reason,
-            "finished_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
+            "finished_at": self._now(now).isoformat(timespec="microseconds"),
         })
         snapshot["recently_finished"] = snapshot["recently_finished"][-self.MAX_RECENT_FINISHED:]
 
@@ -370,7 +436,7 @@ class PersistentBackgroundWorkQueue:
             exhausted = item["attempts"] >= item["max_attempts"]
             if exhausted and (item["status"] == "queued" or expired):
                 self._remember_finished(
-                    snapshot, task_id, "failed", "maximum_attempts_or_lease_exhausted"
+                    snapshot, task_id, "failed", "maximum_attempts_or_lease_exhausted", now=timestamp
                 )
                 reaped.append(task_id)
                 continue
@@ -464,7 +530,7 @@ class PersistentBackgroundWorkQueue:
         note = self._text(summary, "summary", 240)
         snapshot = self._read()
         self._claimed_item(snapshot, task, worker, now=now)
-        self._remember_finished(snapshot, task, "completed", note)
+        self._remember_finished(snapshot, task, "completed", note, now=now)
         revision = self._commit(
             snapshot, "completed", task,
             details={"worker_id": worker, "summary": note},
@@ -478,7 +544,7 @@ class PersistentBackgroundWorkQueue:
         why = self._text(reason, "reason", 240)
         snapshot = self._read()
         self._claimed_item(snapshot, task, worker, now=now)
-        self._remember_finished(snapshot, task, "failed", why)
+        self._remember_finished(snapshot, task, "failed", why, now=now)
         revision = self._commit(
             snapshot, "failed", task,
             details={"worker_id": worker, "reason": why, "terminal": True},
@@ -492,7 +558,7 @@ class PersistentBackgroundWorkQueue:
         snapshot = self._read()
         item = dict(self._claimed_item(snapshot, task, worker, now=now))
         if item["attempts"] >= item["max_attempts"]:
-            self._remember_finished(snapshot, task, "failed", why)
+            self._remember_finished(snapshot, task, "failed", why, now=now)
             status = "failed"
         else:
             item.update({
