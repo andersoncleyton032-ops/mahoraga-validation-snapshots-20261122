@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `5fa0b0acc057c313da1ce6955605aed69bd05ceb`
+Private source HEAD represented by this validation snapshot: `cb57ed181f94c4517576fc38cc55e8dac0281415`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -130,6 +130,10 @@ The snapshot now includes `tests/test_store.py` from the current private branch.
 - Private full-core remains NOT EXECUTED: private Actions still fail before steps (`runner_id=0`, `steps=[]`). Private collection count remains UNKNOWN; five VisualDocumentLab/IntegratedCore integration tests and all real-device validation remain excluded.
 
 Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46339021651), [focused visual and Android Capability Lab](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46338908778), [Android Runtime](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46338138481).
+
+## ModelRuntime Android provider deadline receipt — 30/11/2026
+
+The snapshot now includes `agent/model_runtime.py` and `tests/test_model_runtime.py` from the private branch. A completed Android provider result must explicitly carry `deadline_met=true` or `deadline_met=false`; missing or malformed deadline evidence is rejected without acknowledging the terminal record. The new parameterized regression covers absent and unknown deadline receipts. This is a Python contract test only; no Android ContentProvider implementation or physical device execution is claimed.
 
 ## Explicit validation boundary
 
