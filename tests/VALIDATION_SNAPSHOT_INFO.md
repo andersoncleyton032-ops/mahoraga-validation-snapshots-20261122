@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `cb57ed181f94c4517576fc38cc55e8dac0281415`
+Private source HEAD represented by this validation snapshot: `bbc5355276797f7d48730af28f2f43dbfea77ac6`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -134,6 +134,10 @@ Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahora
 ## ModelRuntime Android provider deadline receipt — 30/11/2026
 
 The snapshot now includes `agent/model_runtime.py` and `tests/test_model_runtime.py` from the private branch. A completed Android provider result must explicitly carry `deadline_met=true` or `deadline_met=false`; missing or malformed deadline evidence is rejected without acknowledging the terminal record. The new parameterized regression covers absent and unknown deadline receipts. This is a Python contract test only; no Android ContentProvider implementation or physical device execution is claimed.
+
+## ModelRuntime contract scope correction — 30/11/2026
+
+The first attempt to mirror the entire private `tests/test_model_runtime.py` suite failed because 14 tests depended on private fixtures/integration modules intentionally absent from this curated snapshot. That run is explicitly a failed snapshot experiment, not a private-code regression. The oversized test file has been removed from the public snapshot and replaced with `tests/test_android_model_runtime_deadline_contract.py`, a focused contract test that exercises only the Python Android provider adapter and its required deadline receipt. The full private test file remains in the private branch. No failing test was suppressed; the snapshot scope was corrected to avoid claiming a full ModelRuntime suite without its dependencies.
 
 ## Explicit validation boundary
 
