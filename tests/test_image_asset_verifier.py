@@ -284,7 +284,15 @@ def test_image_generation_engine_stores_png_from_verified_texture_catalog(tmp_pa
     )
     assert verified_pair["status"] == "verified"
     assert verified_pair["verification"]["rgb_pixel_digest_verified"] is True
+    assert verified_pair["verification"]["input_assets_reverified"] is False
+    assert (
+        verified_pair["verification"]["input_asset_verification_scope"]
+        == "generation_time_only_metadata_recorded"
+    )
     assert verified_pair["texture"].width == 8
+    assert verified_pair["width"] == 8
+    assert verified_pair["height"] == 8
+    assert verified_pair["png_bytes"] == png
     assert verified_pair["visual_signal"]["measurement_scope"] == "low_level_pixel_signal_only"
     assert verified_pair["verification"]["visual_quality_assessed"] is False
     assert verified_pair["image_asset_descriptor"]["source_kind"] == "generated"
