@@ -54,7 +54,6 @@ concurrency:
 
 jobs:
   runner_diagnostic:
-    if: false  # Snapshot-only contract fixture; the full-core CI profile is not run here.
     if: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner_probe) || (github.event_name == 'push' && github.ref == 'refs/heads/hardening/report-missing-resource-lease-20261124') || (github.event_name == 'pull_request' && github.head_ref == 'hardening/report-missing-resource-lease-20261124') }}
     name: Minimal hosted-runner probe (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
@@ -77,7 +76,6 @@ jobs:
           uname -a
 
   test:
-    if: false  # Snapshot-only contract fixture; the full-core CI profile is not run here.
     if: ${{ !((github.event_name == 'workflow_dispatch' && inputs.runner_probe) || (github.event_name == 'push' && github.ref == 'refs/heads/hardening/report-missing-resource-lease-20261124') || (github.event_name == 'pull_request' && github.head_ref == 'hardening/report-missing-resource-lease-20261124')) }}
     # Use the explicit 24.04 image as a controlled alternate to ubuntu-latest,
     # whose recent jobs failed before a hosted runner was allocated.

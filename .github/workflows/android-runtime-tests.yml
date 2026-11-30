@@ -2,7 +2,7 @@ name: Android Runtime Contract
 
 on:
   pull_request:
-    branches: ["main", "integration/**", "consolidation/**", "hardening/**", "fix/**", "implementation/**", "work/**", "research/**", "architecture/**", "cognition/**", "rebase/**", "docs/**"]
+    branches: ["main", "feat/**", "integration/**", "consolidation/**", "hardening/**", "fix/**", "implementation/**", "work/**", "research/**", "architecture/**", "cognition/**", "rebase/**", "docs/**"]
     paths:
       - "android-runtime/**"
       - "agent/android_workmanager_wake.py"

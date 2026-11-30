@@ -6,8 +6,13 @@ import re
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+PHYSICS_WORKFLOW = REPOSITORY_ROOT / ".github" / "workflows" / "physics-tests.yml"
+if not PHYSICS_WORKFLOW.exists():
+    # Public validation snapshots keep the private CI contract as inert test data.
+    PHYSICS_WORKFLOW = REPOSITORY_ROOT / "tests" / "fixtures" / "physics-tests.yml"
+
 WORKFLOWS = (
-    REPOSITORY_ROOT / ".github" / "workflows" / "physics-tests.yml",
+    PHYSICS_WORKFLOW,
     REPOSITORY_ROOT / ".github" / "workflows" / "core-regression.yml",
     REPOSITORY_ROOT / ".github" / "workflows" / "android-runtime-tests.yml",
 )
