@@ -284,13 +284,10 @@ class ImageGenerationEngine:
         image_path: str | Path,
         manifest_path: str | Path,
     ) -> dict[str, Any]:
-        """Verify a generated PNG and its lineage sidecar without changing either."""
+        """Verify a generated PNG and its lineage sidecar through ArtifactStore."""
         root = self.artifact_root
         image = Path(image_path).expanduser()
         manifest_file = Path(manifest_path).expanduser()
-        # The PNG is not stored directly in artifact_root: it is a content-
-        # addressed blob owned by ArtifactStore. The manifest remains a
-        # bounded sidecar in artifact_root.
         if (
             not image.is_absolute()
             or not manifest_file.is_absolute()
@@ -334,225 +331,40 @@ class ImageGenerationEngine:
             ) from exc
         if not isinstance(manifest, dict) or not isinstance(manifest.get("output"), dict):
             raise ImageGenerationError("Manifesto deve conter output como objeto JSON.")
-
         asset_id = manifest["output"].get("asset_id")
-        try:
-            stored = self.artifact_store.get_png(asset_id)
-        except (TypeError, ValueError, OSError) as exc:
-            raise ImageGenerationError(
-                "PNG não pôde ser resolvido no ArtifactStore."
-            ) from exc
-        if image != stored.blob_path:
+        if not isinstance(asset_id, str) or not asset_id:
+            raise ImageGenerationError("Manifesto não contém asset_id válido.")
+
+        verified = self.verify_stored_render_artifact(asset_id, manifest_file)
+        canonical_blob = Path(verified["blob_path"])
+        if image != canonical_blob:
             raise ImageGenerationError(
                 "PNG não corresponde ao blob canônico do ArtifactStore."
             )
-        png = stored.content
-        image_digest = hashlib.sha256(png).hexdigest()
-        if stored.asset.descriptor.content_sha256 != image_digest:
-            raise ImageGenerationError("Blob do ArtifactStore diverge do SHA-256 verificado.")
-
-        manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
-        if manifest_file.name != (
-            f"image-{image_digest[:24]}-{manifest_digest[:16]}.manifest.json"
-        ):
-            raise ImageGenerationError(
-                "Nome do manifesto não corresponde ao SHA-256 do conteúdo."
-            )
-
-        if not isinstance(manifest, dict):
-            raise ImageGenerationError("Manifesto JSON deve ser um objeto.")
-        base_top_keys = {
-            "schema", "output", "render", "input_assets",
-            "input_source_refs_recorded", "source_provenance_authenticated",
-            "license_status_authenticated", "visual_quality_assessed",
-        }
-        manifest_schema = manifest.get("schema")
-        if manifest_schema == "mahoraga.image_render_manifest.v1":
-            if set(manifest) != base_top_keys:
-                raise ImageGenerationError("Campos do manifesto v1 incompatíveis.")
-        elif manifest_schema == "mahoraga.image_render_manifest.v2":
-            if set(manifest) != base_top_keys | {"visual_document"}:
-                raise ImageGenerationError("Campos do manifesto v2 incompatíveis.")
-        else:
-            raise ImageGenerationError("Schema de manifesto incompatível.")
-        output = manifest["output"]
-        render = manifest["render"]
-        inputs = manifest["input_assets"]
-        if not isinstance(output, dict) or not isinstance(render, dict) or not isinstance(inputs, list):
-            raise ImageGenerationError("Seções do manifesto possuem tipos inválidos.")
-        if manifest_schema == "mahoraga.image_render_manifest.v2":
-            self._validate_visual_document_provenance(
-                manifest["visual_document"], scene_sha256=render.get("scene_sha256")
-            )
-        if set(output) != {
-            "asset_id", "source_kind", "mime_type", "byte_size", "sha256",
-            "width", "height", "orientation_degrees", "color_space",
-            "alpha_mode", "license_status_declared",
-        }:
-            raise ImageGenerationError("Campos de output do manifesto incompatíveis.")
-        if set(render) != {
-            "backend", "renderer_version", "engine_version", "scene_schema",
-            "scene_sha256", "rgb_sha256", "texture_asset_ids",
-            "seed", "samples_per_pixel", "max_depth",
-        }:
-            raise ImageGenerationError("Campos de render do manifesto incompatíveis.")
-        if len(inputs) > 8:
-            raise ImageGenerationError("Manifesto excede oito assets de entrada.")
-
-        png_report = self._validate_png(png)
-        width, height = png_report["width"], png_report["height"]
-        if (
-            png_report["channels"] != 3
-            or not isinstance(output["asset_id"], str)
-            or output["asset_id"] != f"generated-{image_digest[:24]}"
-            or output["source_kind"] != "generated"
-            or output["mime_type"] != "image/png"
-            or isinstance(output["orientation_degrees"], bool)
-            or not isinstance(output["orientation_degrees"], int)
-            or output["orientation_degrees"] != 0
-            or output["color_space"] != "unknown"
-            or output["alpha_mode"] != "opaque"
-            or output["license_status_declared"] != "unknown"
-            or isinstance(output["byte_size"], bool)
-            or not isinstance(output["byte_size"], int)
-            or output["byte_size"] != len(png)
-            or output["sha256"] != image_digest
-            or isinstance(output["width"], bool)
-            or not isinstance(output["width"], int)
-            or output["width"] != width
-            or isinstance(output["height"], bool)
-            or not isinstance(output["height"], int)
-            or output["height"] != height
-            or width > CPUPathTracerBackend.MAX_DIMENSION
-            or height > CPUPathTracerBackend.MAX_DIMENSION
-            or width * height > CPUPathTracerBackend.MAX_PIXELS
-        ):
-            raise ImageGenerationError("Manifesto output diverge do PNG armazenado.")
-
-        def valid_digest(value):
-            return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
-
-        if (
-            render["backend"] != CPUPathTracerBackend.BACKEND_ID
-            or render["scene_schema"] != SceneSpec.SCHEMA
-            or not valid_digest(render["scene_sha256"])
-            or not valid_digest(render["rgb_sha256"])
-            or any(
-                isinstance(render[field], bool) or not isinstance(render[field], int)
-                for field in ("seed", "samples_per_pixel", "max_depth")
-            )
-            or not -(2**63) <= render["seed"] < 2**63
-            or not 1 <= render["samples_per_pixel"] <= CPUPathTracerBackend.MAX_SAMPLES_PER_PIXEL
-            or not 1 <= render["max_depth"] <= CPUPathTracerBackend.MAX_DEPTH
-            or not isinstance(render["renderer_version"], str) or not render["renderer_version"]
-            or not isinstance(render["engine_version"], str) or not render["engine_version"]
-            or not isinstance(render["texture_asset_ids"], list)
-            or len(render["texture_asset_ids"]) > 8
-            or any(not isinstance(asset_id, str) for asset_id in render["texture_asset_ids"])
-            or len(set(render["texture_asset_ids"])) != len(render["texture_asset_ids"])
-        ):
-            raise ImageGenerationError("Metadados de render do manifesto inválidos.")
-
-        asset_ids = set()
-        input_fields = {
-            "asset_id", "source_kind", "mime_type", "byte_size", "sha256",
-            "width", "height", "channels", "color_space", "alpha_mode",
-            "license_status_declared", "verification_status", "verification_scope",
-            "license_authenticated", "provenance_authenticated",
-        }
-        for item in inputs:
-            if not isinstance(item, dict) or set(item) != input_fields:
-                raise ImageGenerationError("Descriptor de entrada no manifesto inválido.")
-            if (
-                not isinstance(item["asset_id"], str)
-                or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", item["asset_id"]) is None
-                or item["asset_id"] in asset_ids
-                or not isinstance(item["source_kind"], str)
-                or item["source_kind"] not in ImageAssetDescriptor.SOURCE_KINDS
-                or item["mime_type"] != "image/png"
-                or isinstance(item["byte_size"], bool)
-                or not isinstance(item["byte_size"], int)
-                or not 1 <= item["byte_size"] <= self.MAX_PNG_BYTES
-                or not valid_digest(item["sha256"])
-                or any(
-                    isinstance(item[field], bool) or not isinstance(item[field], int)
-                    or not 1 <= item[field] <= TextureBuffer.MAX_DIMENSION
-                    for field in ("width", "height")
-                )
-                or item["width"] * item["height"] > ImageAssetDescriptor.MAX_PIXELS
-                or isinstance(item["channels"], bool)
-                or not isinstance(item["channels"], int)
-                or item["channels"] not in (3, 4)
-                or not isinstance(item["color_space"], str)
-                or item["color_space"] not in ("srgb", "linear")
-                or item["alpha_mode"] != ("straight" if item["channels"] == 4 else "opaque")
-                or not isinstance(item["license_status_declared"], str)
-                or item["license_status_declared"] not in ImageAssetDescriptor.LICENSE_STATUSES
-                or item["verification_status"] != "verified"
-                or not isinstance(item["verification_scope"], list)
-                or any(not isinstance(scope, str) for scope in item["verification_scope"])
-                or item["license_authenticated"] is not False
-                or item["provenance_authenticated"] is not False
-            ):
-                raise ImageGenerationError("Metadados de asset de entrada inválidos.")
-            asset_ids.add(item["asset_id"])
-
-        if (
-            manifest["input_source_refs_recorded"] is not False
-            or manifest["source_provenance_authenticated"] is not False
-            or manifest["license_status_authenticated"] is not False
-            or manifest["visual_quality_assessed"] is not False
-        ):
-            raise ImageGenerationError("Manifesto faz alegações de confiança não suportadas.")
-
-        texture = self.decode_png_texture(
-            png, color_space="srgb", expected_width=width, expected_height=height
-        )
-        try:
-            output_descriptor = ImageAssetDescriptor(
-                asset_id=output["asset_id"],
-                source_kind=output["source_kind"],
-                source_ref=f"artifact://sha256/{image_digest}",
-                mime_type=output["mime_type"],
-                byte_size=output["byte_size"],
-                content_sha256=output["sha256"],
-                width=output["width"],
-                height=output["height"],
-                orientation_degrees=output["orientation_degrees"],
-                color_space=output["color_space"],
-                alpha_mode=output["alpha_mode"],
-                license_status=output["license_status_declared"],
-            )
-        except (TypeError, ValueError) as exc:
-            raise ImageGenerationError("Descriptor reconstruído do PNG é inválido.") from exc
-        if hashlib.sha256(texture.pixels).hexdigest() != render["rgb_sha256"]:
-            raise ImageGenerationError("Digest RGB do manifesto diverge dos pixels PNG.")
-        if asset_ids != set(render["texture_asset_ids"]):
-            raise ImageGenerationError("IDs de entrada inconsistentes.")
-
+        visual_signal = verified["visual_signal"]
         return {
             "status": "verified",
+            "asset_id": asset_id,
             "image_path": str(image),
             "manifest_path": str(manifest_file),
-            "image_sha256": image_digest,
-            "manifest_sha256": manifest_digest,
-            "png_bytes": png,
-            "image_asset_descriptor": output_descriptor.to_dict(),
-            "width": width,
-            "height": height,
-            "texture": texture,
-            "visual_signal": png_report["visual_signal"],
-            "manifest": manifest,
+            "image_sha256": verified["image_sha256"],
+            "manifest_sha256": verified["manifest_sha256"],
+            "image_asset_descriptor": verified["image_asset_descriptor"],
+            "png_validation": {
+                "width": verified["width"],
+                "height": verified["height"],
+                "channels": 3,
+                "visual_signal": visual_signal,
+            },
+            "texture": verified["texture"],
             "verification": {
-                "png_structure_and_crc_verified": True,
-                "manifest_schema_and_digest_verified": True,
-                "rgb_pixel_digest_verified": True,
-                "input_asset_metadata_shape_verified": True,
-                "visual_signal_measurement_scope": "low_level_pixel_signal_only",
+                **verified["verification"],
                 "visual_quality_assessed": False,
-                "source_provenance_authenticated": False,
-                "license_authenticated": False,
-                "visual_quality_assessed": False,
+            },
+            "visual_signal": {
+                **visual_signal,
+                "measurement_scope": "low_level_pixel_signal_only",
+                "artistic_quality_assessed": False,
             },
         }
 
@@ -596,7 +408,7 @@ class ImageGenerationEngine:
         if manifest_file.name != (
             f"image-{image_digest[:24]}-{manifest_digest[:16]}.manifest.json"
         ):
-            raise ImageGenerationError("Nome do manifesto não corresponde aos digests.")
+            raise ImageGenerationError("Nome do manifesto não corresponde aos digests SHA-256.")
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_digest):
             raise ImageGenerationError("Digest do manifesto inválido.")
 
@@ -618,7 +430,9 @@ class ImageGenerationEngine:
                 parse_constant=reject_constant,
             )
         except (UnicodeError, json.JSONDecodeError, ValueError) as exc:
-            raise ImageGenerationError("Manifesto JSON inválido.") from exc
+            raise ImageGenerationError(
+                "Manifesto JSON inválido ou com chaves duplicadas."
+            ) from exc
         base_top_keys = {
             "schema", "output", "render", "input_assets",
             "input_source_refs_recorded", "source_provenance_authenticated",
@@ -797,6 +611,7 @@ class ImageGenerationEngine:
             "width": descriptor.width,
             "height": descriptor.height,
             "visual_signal": png_report["visual_signal"],
+            "texture": texture,
             "manifest": manifest,
             "verification": {
                 "artifact_store_descriptor_verified": True,
