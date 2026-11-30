@@ -330,7 +330,7 @@ def test_declared_task_budget_and_output_bound_are_enforced_before_reservation(t
         scene,
         resource_budget=VisualResourceBudget(
             max_runtime_seconds=2,
-            max_peak_memory_mb=32,
+            max_peak_memory_mb=64,
             max_output_bytes=1024,
         ),
     )
