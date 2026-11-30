@@ -380,7 +380,8 @@ class ImageAssetVerifier:
             )
         except (ImageGenerationError, ValueError, TypeError) as exc:
             raise ImageAssetVerificationError(
-                "PNG não passou pela validação estrutural e de decodificação limitada."
+                "PNG não passou pela validação estrutural e de decodificação limitada: "
+                + str(exc)
             ) from exc
 
         width = png_report["width"]
