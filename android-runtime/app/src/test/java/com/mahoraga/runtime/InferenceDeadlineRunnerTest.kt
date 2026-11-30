@@ -122,4 +122,39 @@ class InferenceDeadlineRunnerTest {
         assertTrue(conversation.closed.get())
         assertFalse(sent)
     }
+
+    @Test
+    fun parentCancellationDuringSendDispatchesNativeCancellationExactlyOnce() = runBlocking {
+        val conversation = FakeConversation()
+        var cancelCalls = 0
+        var closeCalls = 0
+        try {
+            runConversationWithinDeadline(
+                timeoutMillis = 500,
+                createConversation = { conversation },
+                onCreated = {},
+                isCancellationRequested = { false },
+                send = {
+                    throw CancellationException("parent_job_cancelled")
+                },
+                cancel = {
+                    cancelCalls += 1
+                    it.cancelled.set(true)
+                },
+                onClosing = {},
+                close = {
+                    closeCalls += 1
+                    it.closed.set(true)
+                },
+            )
+            throw AssertionError("parent cancellation must propagate")
+        } catch (failure: CancellationException) {
+            assertTrue(failure.message == "parent_job_cancelled")
+        }
+        assertTrue(conversation.cancelled.get())
+        assertTrue(conversation.closed.get())
+        assertTrue(cancelCalls == 1)
+        assertTrue(closeCalls == 1)
+    }
+
 }

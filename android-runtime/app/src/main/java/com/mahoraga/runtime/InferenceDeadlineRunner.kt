@@ -25,7 +25,14 @@ internal suspend fun <C, R> runConversationWithinDeadline(
 ): R {
     var conversation: C? = null
     var closed = false
+    var cancellationDispatched = false
     var primaryFailure: Throwable? = null
+
+    fun cancelOnce(current: C) {
+        if (cancellationDispatched) return
+        cancellationDispatched = true
+        cancel(current)
+    }
 
     suspend fun closeOnce() {
         val current = conversation ?: return
@@ -54,7 +61,7 @@ internal suspend fun <C, R> runConversationWithinDeadline(
             onCreated(created)
             currentCoroutineContext().ensureActive()
             if (isCancellationRequested()) {
-                cancel(created)
+                cancelOnce(created)
                 throw CancellationException("inference_request_cancelled")
             }
             val result = send(created)
@@ -65,23 +72,14 @@ internal suspend fun <C, R> runConversationWithinDeadline(
         }
     } catch (failure: Throwable) {
         primaryFailure = failure
-        if (!closed && failure !is CancellationException) {
+        if (!closed) {
             conversation?.let {
                 try {
-                    cancel(it)
+                    // Also dispatch native cancellation for parent/job cancellation,
+                    // not only timeout and non-cancellation failures.
+                    cancelOnce(it)
                 } catch (_: Throwable) {
-                    // Preserve the primary timeout/inference failure.
-                }
-            }
-        }
-        if (failure is TimeoutCancellationException && !closed) {
-            // TimeoutCancellationException is a CancellationException; the
-            // explicit branch above dispatches it separately.
-            conversation?.let {
-                try {
-                    cancel(it)
-                } catch (_: Throwable) {
-                    // Preserve the timeout.
+                    // Preserve the primary timeout/cancellation/inference failure.
                 }
             }
         }
