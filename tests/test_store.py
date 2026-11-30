@@ -662,3 +662,76 @@ def test_knowledge_store_wal_mode_propagates_non_busy_errors():
         assert "disk I/O error" in str(exc)
     else:
         raise AssertionError("Non-busy SQLite errors must not be retried or suppressed")
+
+
+def test_knowledge_store_concurrent_initialization_across_processes(tmp_path):
+    import subprocess
+    import sys
+
+    db_path = tmp_path / "multi-process-init.sqlite3"
+    ready_dir = tmp_path / "ready"
+    ready_dir.mkdir()
+    worker_count = 4
+    worker_script = r"""
+import sys
+import time
+from pathlib import Path
+from agent.store import KnowledgeStore
+
+db_path = sys.argv[1]
+ready_dir = Path(sys.argv[2])
+worker_id = sys.argv[3]
+worker_count = int(sys.argv[4])
+(ready_dir / f"ready_{worker_id}").touch()
+deadline = time.monotonic() + 15
+while len(list(ready_dir.glob("ready_*"))) < worker_count:
+    if time.monotonic() >= deadline:
+        raise TimeoutError("workers did not reach the initialization barrier")
+    time.sleep(0.01)
+store = KnowledgeStore(db_path)
+store.save_memory(
+    f"multi-process-init:{worker_id}",
+    {"initialized": True, "worker": int(worker_id)},
+)
+"""
+    repository_root = Path(__file__).resolve().parents[1]
+    processes = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                worker_script,
+                str(db_path),
+                str(ready_dir),
+                str(index),
+                str(worker_count),
+            ],
+            cwd=repository_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for index in range(worker_count)
+    ]
+
+    failures = []
+    for index, process in enumerate(processes):
+        try:
+            stdout, stderr = process.communicate(timeout=35)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            stdout, stderr = process.communicate()
+            failures.append(f"worker {index} timed out; stdout={stdout}; stderr={stderr}")
+            continue
+        if process.returncode != 0:
+            failures.append(
+                f"worker {index} exit={process.returncode}; stdout={stdout}; stderr={stderr}"
+            )
+
+    assert not failures, "\\n".join(failures)
+    store = KnowledgeStore(db_path)
+    with store._reader() as connection:
+        count = connection.execute(
+            "SELECT COUNT(*) FROM memories WHERE key LIKE 'multi-process-init:%'"
+        ).fetchone()[0]
+    assert count == worker_count
