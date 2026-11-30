@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD represented by this validation snapshot: `2c161ab58f8054a8327032f9a30f57e9e1f6a2e1`
+Private source HEAD represented by this validation snapshot: `5fa0b0acc057c313da1ce6955605aed69bd05ceb`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -114,6 +114,10 @@ The snapshot now also includes the exact Python `AndroidWorkManagerWakeAdapter`,
 - Private Actions runs #46335889276/#46335889247/#46335889242 still failed before steps (`runner_id=0`, empty steps). Private pytest collection remains UNKNOWN.
 
 Links: [full Python regression](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337838977), [focused visual and Capability Lab](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337834856), [Android Runtime](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46337838904).
+
+## KnowledgeStore concurrent initialization test — 30/11/2026
+
+The snapshot now includes `tests/test_store.py` from the current private branch. A new barrier-synchronized 8-thread test concurrently initializes the same SQLite schema and writes eight independent memories, then checks schema migration versions 1–5 and all writes. This is a targeted regression for startup races across KnowledgeStore instances; it does not claim cross-process validation.
 
 ## Explicit validation boundary
 
