@@ -11,6 +11,14 @@ from scripts import validate_project
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _physics_workflow_text() -> str:
+    workflow_path = ROOT / ".github" / "workflows" / "physics-tests.yml"
+    if not workflow_path.exists():
+        # Public validation snapshots keep this private workflow as inert test data.
+        workflow_path = ROOT / "tests" / "fixtures" / "physics-tests.yml"
+    return workflow_path.read_text(encoding="utf-8")
+
+
 def _clean_git_value(*args):
     if args == ("rev-parse", "--show-toplevel"):
         return str(validate_project.ROOT.resolve())
@@ -278,9 +286,7 @@ def test_run_stage_kills_descendant_that_keeps_pipes_open_after_parent_exit():
 
 
 def test_ci_workflow_covers_stacked_fix_and_research_pr_bases():
-    workflow = (ROOT / ".github" / "workflows" / "physics-tests.yml").read_text(
-        encoding="utf-8"
-    )
+    workflow = _physics_workflow_text()
     pull_request = workflow.split("  pull_request:", 1)[1].split(
         "  paths:", 1
     )[0]
