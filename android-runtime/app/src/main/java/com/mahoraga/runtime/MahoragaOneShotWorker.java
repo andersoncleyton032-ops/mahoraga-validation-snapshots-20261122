@@ -179,16 +179,16 @@ public final class MahoragaOneShotWorker extends Worker {
         String safeTaskId = taskId == null ? "" : taskId;
         switch (status) {
             case "completed":
-                return !safeTaskId.isBlank() && executionPerformed && receiptValid;
+                return !RuntimeTextPolicy.isBlank(safeTaskId) && executionPerformed && receiptValid;
             case "completed_reconciled":
-                return !safeTaskId.isBlank() && !executionPerformed && receiptValid;
+                return !RuntimeTextPolicy.isBlank(safeTaskId) && !executionPerformed && receiptValid;
             case "idle":
-                return safeTaskId.isBlank() && !executionPerformed && !receiptValid;
+                return RuntimeTextPolicy.isBlank(safeTaskId) && !executionPerformed && !receiptValid;
             case "deferred":
             case "blocked":
             case "queued":
             case "failed":
-                return !safeTaskId.isBlank() && !executionPerformed && !receiptValid;
+                return !RuntimeTextPolicy.isBlank(safeTaskId) && !executionPerformed && !receiptValid;
             default:
                 return false;
         }
