@@ -42,4 +42,4 @@ jobs:
       - name: Install test runner
         run: python -m pip install --disable-pip-version-check pytest
       - name: Run all included focused tests
-        run: python -m pytest -q tests/test_model_runtime.py -k 'litert_deadline or android_provider_requires_deadline_receipt_for_completed_result or android_provider_acknowledges_and_rejects_deadline_overrun_result or android_provider_requires_matching_structured_prompt_protocol_and_artifact_digest or android_provider_fails_closed_when_prompt_protocol_is_incompatible or android_provider_timeout_cancels_exact_request_and_waits_for_terminal_ack or android_provider_does_not_acknowledge_malformed_result_payload or android_provider_maps_cancelled_terminal_state_and_acknowledges_it or python_litert_envelope_enforces_shared_message_count_and_character_limits'
+        run: python -m pytest -q tests/test_model_runtime.py -k 'litert_deadline or android_provider or android_cancellation or python_litert_envelope'
