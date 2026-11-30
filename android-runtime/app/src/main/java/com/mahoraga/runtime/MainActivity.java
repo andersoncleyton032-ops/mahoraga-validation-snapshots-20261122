@@ -610,6 +610,8 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        refreshWorkStatus();
+        refreshSensorStatus();
     }
 
     @Override
@@ -697,12 +699,6 @@ public final class MainActivity extends Activity {
     }
 
 
-    @Override
-    protected void onResume() {
-        super.onResume();
-        refreshWorkStatus();
-        refreshSensorStatus();
-    }
 
     private void refreshWorkStatus() {
         queryWorkStatus(WorkScheduler.ONE_SHOT_WORK, oneShotStatus, "Execução única");
