@@ -251,8 +251,12 @@ class ImageGenerationEngine:
             before = os.lstat(path)
         except FileNotFoundError:
             raise
-        if not stat.S_ISREG(before.st_mode) or before.st_size > max_bytes:
-            raise ImageGenerationError("Artefato não regular ou acima do limite.")
+        if (
+            not stat.S_ISREG(before.st_mode)
+            or before.st_size > max_bytes
+            or before.st_nlink != 1
+        ):
+            raise ImageGenerationError("Artefato não regular, hard-linked ou acima do limite.")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         descriptor = os.open(path, flags)
         try:
@@ -262,6 +266,7 @@ class ImageGenerationEngine:
                 or before.st_dev != after.st_dev
                 or before.st_ino != after.st_ino
                 or after.st_size > max_bytes
+                or after.st_nlink != 1
             ):
                 raise ImageGenerationError("Artefato mudou ou excedeu o limite durante a leitura.")
             with os.fdopen(descriptor, "rb") as handle:
@@ -281,37 +286,30 @@ class ImageGenerationEngine:
     ) -> dict[str, Any]:
         """Verify a generated PNG and its lineage sidecar without changing either."""
         root = self.artifact_root
+        image = Path(image_path).expanduser()
+        manifest_file = Path(manifest_path).expanduser()
+        # The PNG is not stored directly in artifact_root: it is a content-
+        # addressed blob owned by ArtifactStore. The manifest remains a
+        # bounded sidecar in artifact_root.
+        if (
+            not image.is_absolute()
+            or not manifest_file.is_absolute()
+            or manifest_file.parent != root
+        ):
+            raise ImageGenerationError(
+                "Artefatos devem estar diretamente em artifact_root para o manifesto "
+                "e no ArtifactStore para o PNG."
+            )
         if (
             root.is_symlink()
             or root.resolve(strict=False) != root
             or not root.exists()
             or not root.is_dir()
-        ):
-            raise ImageGenerationError("artifact_root não é um diretório canônico existente.")
-        image = Path(image_path).expanduser()
-        manifest_file = Path(manifest_path).expanduser()
-        if (
-            not image.is_absolute()
-            or not manifest_file.is_absolute()
-            or image.parent != root
-            or manifest_file.parent != root
-            or image.parent.resolve(strict=True) != root
             or manifest_file.parent.resolve(strict=True) != root
         ):
-            raise ImageGenerationError("Artefatos devem estar diretamente em artifact_root.")
-        if re.fullmatch(r"image-[0-9a-f]{24}\.png", image.name) is None:
-            raise ImageGenerationError("Nome do PNG não corresponde ao padrão de artefatos.")
-        if re.fullmatch(
-            rf"image-{image.name[6:30]}-[0-9a-f]{{16}}\.manifest\.json",
-            manifest_file.name,
-        ) is None:
-            raise ImageGenerationError("Manifesto não corresponde ao PNG informado.")
+            raise ImageGenerationError("artifact_root não é um diretório canônico existente.")
 
-        png = self._read_bounded_existing_artifact(image, self.MAX_PNG_BYTES)
         manifest_bytes = self._read_bounded_existing_artifact(manifest_file, 65_536)
-        image_digest = hashlib.sha256(png).hexdigest()
-        if image.name != f"image-{image_digest[:24]}.png":
-            raise ImageGenerationError("Nome do PNG não corresponde ao seu SHA-256.")
 
         def unique_object(pairs):
             result = {}
@@ -321,20 +319,45 @@ class ImageGenerationEngine:
                 result[key] = value
             return result
 
+        def reject_constant(value):
+            raise ValueError("Constante JSON não permitida: " + value)
+
         try:
             manifest = json.loads(
                 manifest_bytes.decode("utf-8"),
                 object_pairs_hook=unique_object,
+                parse_constant=reject_constant,
             )
         except (UnicodeError, json.JSONDecodeError, ValueError) as exc:
-            raise ImageGenerationError("Manifesto JSON inválido ou com chaves duplicadas.") from exc
-        if not isinstance(manifest, dict):
-            raise ImageGenerationError("Manifesto deve ser um objeto JSON.")
+            raise ImageGenerationError(
+                "Manifesto JSON inválido ou com chaves duplicadas."
+            ) from exc
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("output"), dict):
+            raise ImageGenerationError("Manifesto deve conter output como objeto JSON.")
+
+        asset_id = manifest["output"].get("asset_id")
+        try:
+            stored = self.artifact_store.get_png(asset_id)
+        except (TypeError, ValueError, OSError) as exc:
+            raise ImageGenerationError(
+                "PNG não pôde ser resolvido no ArtifactStore."
+            ) from exc
+        if image != stored.blob_path:
+            raise ImageGenerationError(
+                "PNG não corresponde ao blob canônico do ArtifactStore."
+            )
+        png = stored.content
+        image_digest = hashlib.sha256(png).hexdigest()
+        if stored.asset.descriptor.content_sha256 != image_digest:
+            raise ImageGenerationError("Blob do ArtifactStore diverge do SHA-256 verificado.")
+
         manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
         if manifest_file.name != (
             f"image-{image_digest[:24]}-{manifest_digest[:16]}.manifest.json"
         ):
-            raise ImageGenerationError("Nome do manifesto não corresponde ao seu SHA-256.")
+            raise ImageGenerationError(
+                "Nome do manifesto não corresponde ao SHA-256 do conteúdo."
+            )
 
         if not isinstance(manifest, dict):
             raise ImageGenerationError("Manifesto JSON deve ser um objeto.")
