@@ -33,13 +33,19 @@ def test_result_pending_intent_identity_contains_unique_request_id():
     assert 'return "mahoraga://termux-result/" + requestId;' in source
 
 
-def test_result_waiter_is_cleaned_even_when_pending_intent_creation_fails():
+def test_result_waiter_is_cleaned_when_pending_intent_creation_or_dispatch_fails():
     source = BRIDGE.read_text(encoding="utf-8")
 
-    assert "PendingIntent resultPendingIntent = null;" in source
-    assert "finally {" in source
-    assert "if (resultPendingIntent != null) resultPendingIntent.cancel();" in source
-    assert "TermuxResultReceiver.cancel(requestId, future);" in source
+    creation = source.split("final PendingIntent resultPendingIntent;", 1)[1].split(
+        "Intent command =", 1
+    )[0]
+    assert "catch (RuntimeException pendingIntentFailure)" in creation
+    assert "if (resultPendingIntent == null)" in creation
+    assert creation.count("TermuxResultReceiver.cancel(requestId, future);") == 2
+
+    cleanup = source.split("} finally {", 1)[1].split("}", 1)[0]
+    assert "resultPendingIntent.cancel();" in cleanup
+    assert "TermuxResultReceiver.cancel(requestId, future);" in cleanup
 
 def test_android_main_sources_do_not_call_post_min_sdk_string_isblank():
     java_root = ROOT / "android-runtime" / "app" / "src" / "main" / "java"
