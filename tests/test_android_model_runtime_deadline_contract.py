@@ -184,11 +184,15 @@ def test_android_provider_timeout_keeps_pending_result_unacknowledged(monkeypatc
         lambda: types.SimpleNamespace(hex="req-still-pending"),
     )
     clock = iter([0.0, 0.0, 31.0, 31.0, 31.0, 42.0])
+
+    def fake_monotonic():
+        return next(clock, 42.0)
+
     monkeypatch.setattr(
         model_runtime_module,
         "time",
         types.SimpleNamespace(
-            monotonic=lambda: next(clock),
+            monotonic=fake_monotonic,
             sleep=lambda _seconds: None,
         ),
     )
