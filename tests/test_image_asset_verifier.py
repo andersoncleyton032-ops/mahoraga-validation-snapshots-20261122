@@ -475,7 +475,8 @@ def test_manifest_failure_reports_png_committed_but_manifest_not_committed(tmp_p
 
     assert captured.value.image_committed is True
     assert captured.value.manifest_committed is False
-    assert list((tmp_path / "artifacts").glob("image-*.png"))
+    blob_root = tmp_path / "artifacts" / "asset_store" / "blobs"
+    assert len(list(blob_root.rglob("*.png"))) == 1
 
 
 def test_image_generation_engine_rejects_untyped_texture_catalog(tmp_path):
