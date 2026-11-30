@@ -915,7 +915,7 @@ def test_android_provider_timeout_keeps_pending_result_unacknowledged(monkeypatc
 
     backend._call = fake_call
     monkeypatch.setattr("agent.model_runtime.uuid.uuid4", lambda: types.SimpleNamespace(hex="req-still-pending"))
-    clock = iter([0.0, 0.0, 31.0, 31.0, 31.0, 42.0])
+    clock = iter([0.0, 0.0, 31.0, 31.0, 31.0, 42.0, 42.0])
     monkeypatch.setattr("agent.model_runtime.time.monotonic", lambda: next(clock))
     monkeypatch.setattr("agent.model_runtime.time.sleep", lambda _seconds: None)
     request = ResourceRequest(task_class="interactive", max_duration_seconds=0.01)
