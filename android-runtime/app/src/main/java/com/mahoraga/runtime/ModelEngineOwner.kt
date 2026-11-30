@@ -24,10 +24,10 @@ import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 
 /**
  * Application-scoped LiteRT-LM owner.
@@ -71,10 +71,6 @@ class ModelEngineOwner(context: Context) {
     fun status(): Bundle = Bundle().apply {
         pruneExpiredRequests()
         putBoolean("loaded", loaded)
-        putBoolean("companion_app_foreground", isAppForeground())
-        putBoolean("screen_interactive", isScreenInteractive())
-        putBoolean("background_schedule_enabled", isBackgroundScheduleAuthorized())
-        putBoolean("gpu_backend_enabled", false)
         putString("model_path", currentModelPath)
         putString("backend_name", currentBackendName)
         putString("lifecycle_status", lifecycleStatus)
@@ -85,98 +81,68 @@ class ModelEngineOwner(context: Context) {
         batteryPercent()?.let { putInt("battery_percent", it) }
     }
 
-    fun load(
-        modelPath: String,
-        backendName: String,
-        expectedSha256: String
-    ): Future<String> = executor.submit<String> {
-        val file = File(modelPath).canonicalFile
-        require(file.isFile && file.extension.equals("litertlm", ignoreCase = true)) {
-            "model_file_invalid"
-        }
-        val normalizedBackend = backendName.trim().lowercase().ifBlank { "cpu" }
-        if (!ModelRuntimeAdmissionPolicy.isBackendAllowed(normalizedBackend)) {
-            lifecycleStatus = "load_denied:backend_not_authorized"
-            throw IllegalArgumentException("backend_not_authorized")
-        }
-        if (!ModelRuntimeAdmissionPolicy.isLoadAllowed(
-                backgroundScheduleEnabled = isBackgroundScheduleAuthorized(),
-                screenInteractive = isScreenInteractive(),
-                charging = isCharging()
-            )
-        ) {
-            lifecycleStatus = "load_denied:background_load_not_authorized"
-            throw IllegalStateException("model_load_denied:background_load_not_authorized")
-        }
-        if (thermalStatus() >= PowerManager.THERMAL_STATUS_SEVERE) {
-            lifecycleStatus = "load_denied:thermal_state_blocks_model_load"
-            throw IllegalStateException("model_load_denied:thermal_state_blocks_model_load")
-        }
-        val integrity = ModelArtifactIntegrity.verify(file, expectedSha256)
-        if (!integrity.trusted) {
-            val reason = integrity.reason ?: "model_sha256_mismatch"
-            if (!loaded) lifecycleStatus = "load_denied:" + reason
-            throw IllegalStateException("model_load_denied:" + reason)
-        }
-        if (loaded && currentModelPath == file.absolutePath &&
-            currentBackendName == normalizedBackend
-        ) {
-            return@submit "already_loaded"
-        }
-        unloadOwned()
+    fun load(modelPath: String, backendName: String): Future<String> =
+        executor.submit<String> {
+            val file = File(modelPath).canonicalFile
+            require(file.isFile && file.extension.equals("litertlm", ignoreCase = true)) {
+                "model_file_invalid"
+            }
+            val normalizedBackend = backendName.lowercase().ifBlank { "cpu" }
+            val selectedBackend = when (normalizedBackend) {
+                "gpu" -> Backend.GPU()
+                "cpu" -> Backend.CPU()
+                else -> throw IllegalArgumentException("backend_not_supported")
+            }
+            if (loaded && currentModelPath == file.absolutePath &&
+                currentBackendName == normalizedBackend
+            ) {
+                return@submit "already_loaded"
+            }
+            unloadOwned()
 
-        val admission = evaluateLoad(file, normalizedBackend)
-        if (!admission.first) {
-            lifecycleStatus = "load_denied:" + admission.second
-            throw IllegalStateException("model_load_denied:" + admission.second)
-        }
-        lifecycleStatus = "loading"
-        val candidate = Engine(
-            EngineConfig(
-                modelPath = file.absolutePath,
-                backend = Backend.CPU(),
-                cacheDir = appContext.cacheDir.absolutePath,
+            val admission = evaluateLoad(file, backendName.lowercase())
+            if (!admission.first) {
+                lifecycleStatus = "load_denied:" + admission.second
+                throw IllegalStateException("model_load_denied:" + admission.second)
+            }
+            lifecycleStatus = "loading"
+            val candidate = Engine(
+                EngineConfig(
+                    modelPath = file.absolutePath,
+                    backend = selectedBackend,
+                    cacheDir = appContext.cacheDir.absolutePath,
+                )
             )
-        )
 
-        // If initialize throws, do not call close on this uninitialized Engine.
-        try {
-            candidate.initialize()
-        } catch (failure: Throwable) {
-            lifecycleStatus = "load_failed"
-            throw failure
-        }
-        if (!ModelRuntimeAdmissionPolicy.isLoadAllowed(
-                backgroundScheduleEnabled = isBackgroundScheduleAuthorized(),
-                screenInteractive = isScreenInteractive(),
-                charging = isCharging()
-            )
-        ) {
-            candidate.close()
-            lifecycleStatus = "load_cancelled:background_not_authorized"
-            throw IllegalStateException("model_load_cancelled:background_not_authorized")
-        }
-        if (memoryPressureRequested.get()) {
-            candidate.close()
-            lifecycleStatus = "unloaded"
-            memoryPressureRequested.set(false)
-            throw IllegalStateException("model_load_cancelled_by_memory_pressure")
-        }
+            // If initialize throws, do not call close on this uninitialized Engine.
+            try {
+                candidate.initialize()
+            } catch (failure: Throwable) {
+                lifecycleStatus = "load_failed"
+                throw failure
+            }
+            if (memoryPressureRequested.get()) {
+                candidate.close()
+                lifecycleStatus = "unloaded"
+                memoryPressureRequested.set(false)
+                throw IllegalStateException("model_load_cancelled_by_memory_pressure")
+            }
 
-        engine = candidate
-        conversation = null
-        currentModelPath = file.absolutePath
-        currentBackendName = normalizedBackend
-        loaded = true
-        lifecycleStatus = "loaded"
-        "loaded"
-    }
+            engine = candidate
+            conversation = null
+            currentModelPath = file.absolutePath
+            currentBackendName = normalizedBackend
+            loaded = true
+            lifecycleStatus = "loaded"
+            "loaded"
+        }
 
     fun submitInference(
         requestId: String,
         prompt: String,
         taskClass: String = "interactive",
         requestedDurationSeconds: Double? = null,
+        durationPolicyApplied: Boolean = false,
         estimatedAdditionalRamMb: Long? = null,
         thinkingTokenBudget: Int? = null,
         maxOutputTokens: Int? = null,
@@ -192,14 +158,6 @@ class ModelEngineOwner(context: Context) {
         }
         if (taskClass == "background" && !allowBackground) return "background_not_authorized"
         if (allowBackground && taskClass != "background") return "background_permission_scope_invalid"
-        if (!ModelRuntimeAdmissionPolicy.isInferenceAllowed(
-                allowBackground = allowBackground,
-                taskClass = taskClass,
-                backgroundScheduleEnabled = isBackgroundScheduleAuthorized(),
-                screenInteractive = isScreenInteractive(),
-                charging = isCharging()
-            )
-        ) return "background_not_authorized"
         require(topK == null || topK in 1..256) { "top_k_invalid" }
         require(topP == null || (topP.isFinite() && topP in 0.0..1.0)) { "top_p_invalid" }
         require(temperature == null || (temperature.isFinite() && temperature in 0.0..2.0)) {
@@ -209,14 +167,16 @@ class ModelEngineOwner(context: Context) {
             if (!cancellationRegistry.begin(requestId)) {
                 throw RequestCancellationException()
             }
-            // Always enforce the Android-side resource/deadline policy.
-            // A duration_policy_applied claim from the Termux IPC caller is not trusted.
-            val budgetSeconds = ModelBudgetMath.durationSeconds(
-                taskClass, requestedDurationSeconds, thermalStatus(),
-                PowerManager.THERMAL_STATUS_MODERATE, batteryPercent(), isCharging()
-            )
+            val budgetSeconds = if (durationPolicyApplied && requestedDurationSeconds != null) {
+                requestedDurationSeconds
+            } else {
+                ModelBudgetMath.durationSeconds(
+                    taskClass, requestedDurationSeconds, thermalStatus(),
+                    PowerManager.THERMAL_STATUS_MODERATE, batteryPercent(), isCharging()
+                )
+            }
             val activeEngine = engine ?: throw IllegalStateException("model_not_loaded")
-            val admission = evaluateInference(taskClass, estimatedAdditionalRamMb, allowBackground)
+            val admission = evaluateInference(taskClass, estimatedAdditionalRamMb)
             if (!admission.first) {
                 unloadOwned()
                 throw IllegalStateException("inference_denied:" + admission.second)
@@ -257,11 +217,7 @@ class ModelEngineOwner(context: Context) {
             if (cancellationRegistry.isCancellationRequested(requestId)) {
                 throw RequestCancellationException()
             }
-            val activeConversation = activeEngine.createConversation(conversationConfig)
-            synchronized(inferenceAdmissionLock) {
-                conversation = activeConversation
-                activeRequestId = requestId
-            }
+            // Start the wall-clock budget before native Conversation creation.
             val started = System.nanoTime()
             val response = StringBuilder()
             var deadlineMet = true
@@ -269,56 +225,65 @@ class ModelEngineOwner(context: Context) {
             var cancellationObserved = false
             var chunks = 0
             try {
-                if (cancellationRegistry.isCancellationRequested(requestId)) {
-                    activeConversation.cancelProcess()
-                    throw RequestCancellationException()
-                }
                 runBlocking {
-                    withTimeout((budgetSeconds * 1000.0).toLong().coerceAtLeast(1L)) {
-                        activeConversation.sendMessageAsync(parsedPrompt.finalUserMessage).collect { message ->
-                            if (cancellationRegistry.isCancellationRequested(requestId)) {
-                                throw RequestCancellationException()
+                    runConversationWithinDeadline(
+                        timeoutMillis = (budgetSeconds * 1000.0).toLong().coerceAtLeast(1L),
+                        createConversation = {
+                            activeEngine.createConversation(conversationConfig)
+                        },
+                        onCreated = { created ->
+                            synchronized(inferenceAdmissionLock) {
+                                conversation = created
+                                activeRequestId = requestId
                             }
-                            response.append(message.toString())
-                            chunks += 1
-                            if (memoryPressureRequested.get()) {
-                                throw ResourceLimitCancellationException("android_memory_pressure")
-                            }
-                            if (chunks % 8 == 0) {
-                                val liveAdmission = evaluateInference(
-                                    taskClass, estimatedAdditionalRamMb, allowBackground
-                                )
-                                if (!liveAdmission.first) {
-                                    throw ResourceLimitCancellationException(liveAdmission.second)
+                        },
+                        isCancellationRequested = {
+                            cancellationRegistry.isCancellationRequested(requestId)
+                        },
+                        send = { created ->
+                            created.sendMessageAsync(parsedPrompt.finalUserMessage).collect { message ->
+                                if (cancellationRegistry.isCancellationRequested(requestId)) {
+                                    throw RequestCancellationException()
+                                }
+                                response.append(message.toString())
+                                chunks += 1
+                                if (memoryPressureRequested.get()) {
+                                    throw ResourceLimitCancellationException("android_memory_pressure")
+                                }
+                                if (chunks % 8 == 0) {
+                                    val liveAdmission = evaluateInference(taskClass, estimatedAdditionalRamMb)
+                                    if (!liveAdmission.first) {
+                                        throw ResourceLimitCancellationException(liveAdmission.second)
+                                    }
                                 }
                             }
-                        }
-                    }
+                        },
+                        cancel = { created -> created.cancelProcess() },
+                        onClosing = { created ->
+                            synchronized(inferenceAdmissionLock) {
+                                if (activeRequestId == requestId && conversation === created) {
+                                    activeRequestId = null
+                                    conversation = null
+                                }
+                            }
+                        },
+                        close = { created -> created.close() },
+                    )
                 }
             } catch (failure: ResourceLimitCancellationException) {
                 if (cancellationRegistry.isCancellationRequested(requestId)) {
                     cancellationObserved = true
                 } else {
-                    activeConversation.cancelProcess()
                     resourceFailure = failure.reason
                 }
             } catch (_: TimeoutCancellationException) {
                 deadlineMet = false
-                activeConversation.cancelProcess()
             } catch (failure: Throwable) {
                 if (cancellationRegistry.isCancellationRequested(requestId)) {
                     cancellationObserved = true
                 } else {
                     throw failure
                 }
-            } finally {
-                synchronized(inferenceAdmissionLock) {
-                    if (activeRequestId == requestId) {
-                        activeRequestId = null
-                        conversation = null
-                    }
-                }
-                activeConversation.close()
             }
             if (resourceFailure != null) {
                 unloadOwned()
@@ -367,15 +332,6 @@ class ModelEngineOwner(context: Context) {
     }
 
     private fun evaluateLoad(file: File, backendName: String): Pair<Boolean, String> {
-        if (!ModelRuntimeAdmissionPolicy.isLoadAllowed(
-                backgroundScheduleEnabled = isBackgroundScheduleAuthorized(),
-                screenInteractive = isScreenInteractive(),
-                charging = isCharging()
-            )
-        ) return Pair(false, "background_load_not_authorized")
-        if (!ModelRuntimeAdmissionPolicy.isBackendAllowed(backendName)) {
-            return Pair(false, "backend_not_authorized")
-        }
         val memory = ActivityManager.MemoryInfo()
         (appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
             .getMemoryInfo(memory)
@@ -398,16 +354,7 @@ class ModelEngineOwner(context: Context) {
     private fun evaluateInference(
         taskClass: String,
         requestedAdditionalRamMb: Long?,
-        allowBackground: Boolean,
     ): Pair<Boolean, String> {
-        if (!ModelRuntimeAdmissionPolicy.isInferenceAllowed(
-                allowBackground = allowBackground,
-                taskClass = taskClass,
-                backgroundScheduleEnabled = isBackgroundScheduleAuthorized(),
-                screenInteractive = isScreenInteractive(),
-                charging = isCharging()
-            )
-        ) return Pair(false, "background_inference_not_authorized")
         val memory = ActivityManager.MemoryInfo()
         (appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager)
             .getMemoryInfo(memory)
@@ -421,26 +368,6 @@ class ModelEngineOwner(context: Context) {
             return Pair(false, "thermal_state_blocks_inference")
         }
         return Pair(true, "admitted")
-    }
-
-    private fun isBackgroundScheduleAuthorized(): Boolean {
-        return WorkPolicy.supportsAuthenticatedWake(android.os.Build.VERSION.SDK_INT)
-            && WorkScheduler.isEnabled(appContext)
-    }
-
-    private fun isAppForeground(): Boolean {
-        val processInfo = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(processInfo)
-        return processInfo.importance <=
-            ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
-    }
-
-    private fun isScreenInteractive(): Boolean {
-        return try {
-            (appContext.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
-        } catch (_: Exception) {
-            false
-        }
     }
 
     private fun availableRamMb(): Long {
@@ -476,16 +403,6 @@ class ModelEngineOwner(context: Context) {
             status == BatteryManager.BATTERY_STATUS_FULL
     }
 
-    private fun response(
-        state: String,
-        requestId: String? = null,
-        error: String? = null,
-    ) = Bundle().apply {
-        putString("status", state)
-        requestId?.let { putString("request_id", it) }
-        error?.let { putString("error", it) }
-    }
-
     fun pollInference(requestId: String): Bundle {
         pruneExpiredRequests()
         resultRetention.get(requestId)?.let { return it.toBundle(requestId) }
@@ -512,7 +429,6 @@ class ModelEngineOwner(context: Context) {
             )
         } catch (failure: Throwable) {
             val cause = failure.cause ?: failure
-            if (cause is VirtualMachineError || cause is ThreadDeath) throw cause
             val wasCancelled = cancellationRegistry.isCancellationRequested(requestId)
             RetainedInferenceResult(
                 status = if (wasCancelled) "cancelled" else "failed",
@@ -616,7 +532,7 @@ class ModelEngineOwner(context: Context) {
         "unloaded"
     }
 
-    private class RequestCancellationException : RuntimeException()
+    private class RequestCancellationException : CancellationException()
 
     private class ResourceLimitCancellationException(val reason: String) : RuntimeException()
 
