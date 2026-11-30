@@ -1519,3 +1519,56 @@ def test_litert_deadline_supervises_synchronous_send_setup(tmp_path, monkeypatch
     assert state["conversation"].closed is True
     assert state["stream_closed"] is True
     backend.close()
+
+
+
+def test_litert_deadline_cleanup_error_does_not_mask_timeout(tmp_path, monkeypatch):
+    model = tmp_path / "qwen-cleanup-deadline.litertlm"
+    model.write_bytes(b"model")
+    cancelled = threading.Event()
+
+    class FakeConversation:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            raise RuntimeError("cleanup failed")
+
+        def cancel_process(self):
+            cancelled.set()
+
+        def send_message_async(self, _prompt):
+            assert cancelled.wait(1.0), "watchdog did not cancel before cleanup"
+            return []
+
+    class FakeEngine:
+        def __init__(self, path, **options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            pass
+
+        def create_conversation(self, **config):
+            return FakeConversation()
+
+    fake_module = types.SimpleNamespace(
+        Backend=types.SimpleNamespace(CPU=lambda: "cpu", GPU=lambda: "gpu"),
+        Engine=FakeEngine,
+        ThinkingConfig=lambda **kwargs: kwargs,
+        SamplerConfig=lambda **kwargs: kwargs,
+    )
+    monkeypatch.setitem(sys.modules, "litert_lm", fake_module)
+    backend = LiteRTLMBackend(cache_dir=tmp_path)
+    backend.load(model)
+
+    with pytest.raises(ModelDeadlineExceeded):
+        backend.generate(
+            "cleanup deadline",
+            request=ResourceRequest(max_duration_seconds=0.02),
+        )
+
+    assert cancelled.is_set()
+    backend.close()
