@@ -2,7 +2,7 @@
 
 Private source repository: `andersoncleyton032-ops/mahoraga-core`
 Private source branch: `fix/visual-executor-connectome-347-20261129`
-Private source HEAD at snapshot creation: `7f839ea71f2f42663fd2eff3f37a956cbb1e3abd`
+Private source HEAD represented by this validation snapshot: `9eff95cf806dee4fe38fb906c0b7b55acc99898a`
 Private PR: #352 (Draft; stacked on the integrated candidate #347)
 Public validation PR: #73
 Public validation branch: `snapshot/validation-runner-source-integrity-20261129`
@@ -37,6 +37,22 @@ The full private `physics-tests.yml` is stored at `tests/fixtures/physics-tests.
 - Realme installation, Termux execution, Shizuku authorization, sensor capture, background scheduling or runtime thermal/battery tests.
 - Neural visual generation and Blender execution.
 
+## Latest confirmed evidence — run group #463359 (30/11/2026)
+
+The public workflow group completed successfully against snapshot commit `f196462c75a055725f6d65897be6d284857d8f1f`:
+
+- Full included Python test tree: 568 passed on Python 3.12.16 and 568 passed on Python 3.14.10 (run #46335921001).
+- Focused ValidationRunner groups and all other included focused tests: successful on Python 3.12.16 and 3.14.10; the included non-runner tests reported 523 passed per runtime.
+- Focused visual component slice: 285 passed per runtime. This is the 10-file curated component slice, not the complete 13-file private `visual` profile.
+- Android Capability Lab: Gradle build successful; JUnit 24/24 (5 + 16 + 3), no failures/errors/skips; manifest policy passed.
+- Shizuku Probe Alpha1: Gradle build successful; JUnit 8/8, no failures/errors/skips; manifest policy passed.
+- Android Runtime: 38/38 JVM tests passed; 26 Python contract tests passed; Gradle build successful.
+- Exact SHA comparison confirmed that all 11 integrated-subsystem source/test files copied into this snapshot, including the hardened queue implementation and tests, match the current private branch blobs. The public snapshot remains curated and does not include the real IntegratedCore/VisualDocumentLab integration tests.
+
+Links: [Python regression](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46335921001), [focused and Capability Lab](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46335921030), [Android Runtime](https://github.com/andersoncleyton032-ops/mahoraga-validation-snapshots-20261122/actions/runs/46335921049).
+
+Private branch `fix/visual-executor-connectome-347-20261129` is currently at `9eff95cf806dee4fe38fb906c0b7b55acc99898a`. Private Actions runs #46335889276, #46335889247 and #46335889242 failed before steps (`runner_id=0`, empty steps); no private pytest collection or Android build occurred. The private runner remains blocked.
+
 ## Last confirmed evidence before this snapshot expansion
 
 - Python curated snapshot: 411 tests passed on Python 3.12 and 411 on Python 3.14 in the pytest stage of run #46334041879; the overall `ci` profile remained failed because six private evaluator scripts were absent from the curated snapshot.
@@ -67,3 +83,8 @@ The full private `physics-tests.yml` is stored at `tests/fixtures/physics-tests.
 - `tests/test_executive_goal_projection.py`
 - `tests/test_research_orchestrator.py`
 - `tests/test_validation_runner.py` (workflow fixture fallback)
+
+
+## Explicit validation boundary
+
+The historical 86-test inventory is obsolete and must not be reported as the current collection count. The 568 count is the actual executed count for this curated snapshot only. The full private collection count remains UNKNOWN. The complete private visual profile (13 files), five current tests in `tests/test_visual_document_lab_integration.py`, full-core evaluators and Realme/device validation were not run here.
