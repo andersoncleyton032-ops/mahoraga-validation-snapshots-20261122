@@ -347,6 +347,8 @@ def test_production_manifest_declares_internal_background_capability_disabled():
     assert capability is not None
     assert capability["enabled"] is False
     assert capability["risk"] == "local_compute"
+    assert capability["metadata"]["binding_type"] == "explicit_trusted_runtime_registration"
+    assert capability["metadata"]["checkpointable"] is True
     assert capability["metadata"]["writes_internal_state"] is True
     assert capability["metadata"]["external_effects_allowed"] is False
     assert capability["metadata"]["network_access_allowed"] is False
@@ -458,6 +460,8 @@ def test_registration_with_real_manifest_and_orchestrator_is_explicit_and_bounde
                 "checkpointable": True,
             },
             "metadata": {
+                "binding_type": "explicit_trusted_runtime_registration",
+                "checkpointable": True,
                 "writes_internal_state": True,
                 "external_effects_allowed": False,
                 "network_access_allowed": False,
