@@ -2,7 +2,7 @@ name: Mahoraga Core Regression Suite
 
 on:
   push:
-    branches: [main]
+    branches: [main, "snapshot/**"]
   pull_request:
     branches: ["feat/**", main, "integration/**", "consolidation/**", "hardening/**", "research/**", "architecture/**", "implementation/**", "cognition/**", "rebase/**", "docs/**", "work/**", "fix/**"]
   workflow_dispatch:
